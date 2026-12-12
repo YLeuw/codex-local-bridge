@@ -1,4 +1,5 @@
 import {reviewPermissions,approvalChoices} from './permission-profile.js';
+import {mcpToolApproval} from './mcp-tool-approval.js';
 
 const el = (tag, cls, text) => {
   const node = document.createElement(tag);
@@ -153,6 +154,17 @@ export class PendingRequestsView {
       for (const {decision,label} of choices) {
         const button = el('button', decision === 'decline' ? 'subtle' : '', label); button.type = 'button';
         button.onclick = () => submit({ decision }); controls.append(button);
+      }
+      node.onsubmit = event => event.preventDefault();
+    } else if (a.method === 'mcpServer/elicitation/request' && mcpToolApproval(a.params)) {
+      const review = mcpToolApproval(a.params);
+      controls.append(el('p', '', review.message), el('p', 'request-note', `${review.server} — ${review.tool}`));
+      if (review.description) controls.append(el('p', '', review.description));
+      // Review canonical arguments, never the optional native display projection.
+      controls.append(el('pre', '', review.argumentsText), el('p', 'request-note', 'Allow once applies only to this tool call. No session or permanent permission is saved.'));
+      for (const [decision, label] of [['accept', 'Allow once'], ['decline', 'Decline']]) {
+        const button = el('button', decision === 'decline' ? 'subtle' : '', label); button.type = 'button';
+        button.onclick = () => submit({decision}); controls.append(button);
       }
       node.onsubmit = event => event.preventDefault();
     } else controls.append(el('p', '', 'Handle this tool request in its originating VS Code window.'));

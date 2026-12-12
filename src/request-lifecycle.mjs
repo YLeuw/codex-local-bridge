@@ -5,6 +5,7 @@ import { HttpError } from './journal.mjs';
 import { checkId } from './validation.mjs';
 import { validateQuestionAnswers } from './saved-questions.mjs';
 import { reviewPermissions, approvalChoices } from '../public/permission-profile.js';
+import { mcpToolApproval } from '../public/mcp-tool-approval.js';
 /** @typedef {import('./lifecycle-contracts.js').RequestPorts} RequestPorts */
 /** @param {import('./lifecycle-contracts.js').RpcId} id */
 const requestKey = (id) => JSON.stringify(id);
@@ -252,6 +253,18 @@ export class RequestLifecycle extends EventEmitter {
       };
     } else if (request.method === 'item/tool/requestUserInput') {
       response = { answers: validateQuestionAnswers(request.params.questions || [], body) };
+    } else if (
+      request.method === 'mcpServer/elicitation/request' &&
+      mcpToolApproval(request.params)
+    ) {
+      if (
+        !['accept', 'decline'].includes(body.decision || '') ||
+        Object.keys(body).some((key) => !['decision', 'threadId', 'requestId'].includes(key))
+      )
+        throw new HttpError(400, 'Choose Allow once or Decline without additional access.');
+      // Native MCP uses action, not command-approval decision. No response _meta
+      // means one call: request _meta.persist only advertises wider UI choices.
+      response = { action: body.decision, content: null };
     } else
       throw new HttpError(409, 'This tool request must be handled in its originating IDE client.');
     request.status = 'sending';

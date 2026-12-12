@@ -139,7 +139,39 @@ try{
   await recoveredQuestion.waitFor({state:'detached'});
   assert.equal(rpc.sent.length,beforeScopedAnswer+1);
   assert.deepEqual(JSON.parse(JSON.stringify(rpc.sent.at(-1))),{id:scopedQuestionId,result:{answers:{'scoped-answer':{answers:['Keep this exact typed answer']}}}});
+  const toolParams={pageId:7,type:'url',url:'https://example.test/fixture',timeout:30000};
+  const mcpParams={serverName:'fixture_browser',environmentId:null,mode:'form',
+    message:'Allow the fixture browser tool?',requestedSchema:{type:'object',properties:{}},
+    _meta:{codex_approval_kind:'mcp_tool_call',persist:['session','always'],tool_name:'navigate_page',
+      tool_description:'Fixture <img src=x onerror="window.mcpXss=true">',tool_params:toolParams,
+      tool_params_display:[{name:'url',value:'misleading display value',display_name:'url'}]}};
+  const beforeMcp=rpc.sent.length;
+  ask('mcp-once','mcpServer/elicitation/request',mcpParams);
+  const mcp=page.locator('form.approval').filter({hasText:'Allow the fixture browser tool?'});
+  await mcp.waitFor();
+  assert.equal(await mcp.getByRole('button',{name:'Allow once',exact:true}).count(),1);
+  assert.equal(await mcp.getByRole('button',{name:'Decline',exact:true}).count(),1);
+  assert.match(await mcp.textContent(),/fixture_browser/);assert.match(await mcp.textContent(),/navigate_page/);
+  assert.match(await mcp.textContent(),/https:\/\/example.test\/fixture/);
+  assert.doesNotMatch(await mcp.textContent(),/misleading display value|Allow for this session|Always allow/);
+  assert.equal(await mcp.locator('img,svg').count(),0);
+  assert.equal(await page.evaluate(()=>window.mcpXss),undefined);
+  assert.equal(rpc.sent.length,beforeMcp,'Rendering cannot answer or persist approval');
+  await mcp.getByRole('button',{name:'Allow once',exact:true}).click();await mcp.waitFor({state:'detached'});
+  assert.deepEqual(rpc.sent.at(-1),{id:'mcp-once',result:{action:'accept',content:null}});
+  ask('mcp-decline','mcpServer/elicitation/request',mcpParams);
+  const declined=page.locator('form.approval').filter({hasText:'Allow the fixture browser tool?'});
+  await declined.waitFor();await declined.getByRole('button',{name:'Decline',exact:true}).click();
+  await declined.waitFor({state:'detached'});
+  assert.deepEqual(rpc.sent.at(-1),{id:'mcp-decline',result:{action:'decline',content:null}});
+  ask('mcp-generic','mcpServer/elicitation/request',{...mcpParams,message:'Unsupported generic form',
+    requestedSchema:{type:'object',properties:{secret:{type:'string'}}}});
+  const generic=page.locator('form.approval').filter({hasText:'originating VS Code window'});
+  await generic.waitFor();assert.equal(await generic.locator('button').count(),2,'Only dismiss/restore controls');
+  assert.equal(await generic.getByRole('button',{name:'Allow once',exact:true}).count(),0);
+  assert.equal(rpc.sent.length,beforeMcp+2);
   assert.deepEqual(errors,[]);
+  console.log('PASS Explicit MCP Allow once/Decline use the original callback with null content and no persistent grant; generic forms remain unsupported.');
   console.log('PASS Same-engine unverified question recovery re-enables the same typed card and sends one explicit answer to its original scoped callback.');
   console.log('PASS Home lists chats needing answers; X dismisses without responding, persists after reload, keeps typed input and remains reversible in both views. One new actionable chat opens automatically; Back stays home.');
   console.log('PASS Permission grants preserve exact native access with turn scope; unknown formats can be declined; command reason and command remain visible.');
