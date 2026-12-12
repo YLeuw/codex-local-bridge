@@ -40,13 +40,33 @@ export interface QueueReplies {
   'thread/turns/list': { data: Array<{ id: string; status: string }> };
   'thread/loaded/list': { data: string[]; nextCursor?: string | null };
 }
-export interface QueuePorts {
-  rpc: {
-    request<M extends QueueMethod>(
-      method: M,
-      params: Record<string, unknown>
-    ): Promise<QueueReplies[M]>;
+export interface QueueParams {
+  'thread/queue/list': { threadId: string; limit?: number; cursor?: string | null };
+  'thread/queue/start': { threadId: string; queuedSubmissionId: string };
+  'thread/turns/list': {
+    threadId: string;
+    limit?: number;
+    sortDirection?: 'asc' | 'desc';
+    itemsView?: 'notLoaded';
   };
+  'thread/loaded/list': { cursor?: string | null; limit?: number };
+}
+export type QueueObservationMethod = Exclude<QueueMethod, 'thread/queue/start'>;
+/** Passive reads cannot acquire a native writer or activate a submission. */
+export interface QueueObservationRpc {
+  readonly epoch?: string | number;
+  epochFor?(threadId: string): string | number | null | undefined;
+  request<M extends QueueObservationMethod>(
+    method: M,
+    params: QueueParams[M]
+  ): Promise<QueueReplies[M]>;
+}
+/** The lifecycle's explicitly supplied activation port adds only atomic queue start. */
+export interface QueueRpc extends QueueObservationRpc {
+  request<M extends QueueMethod>(method: M, params: QueueParams[M]): Promise<QueueReplies[M]>;
+}
+export interface QueuePorts {
+  rpc: QueueRpc;
   config: { nativeServerQueue?: boolean };
   getEditorQueue(): { failedThreads?(): Promise<string[]> } | undefined;
   getEditorHosts(): { observeServerQueue?(threadId: string): Promise<unknown> } | undefined;
