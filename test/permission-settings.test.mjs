@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { permissionSnapshot, updatePermissions } from '../src/permission-settings.mjs';
+import { RoutedRpc } from '../src/owner-hub.mjs';
 
 const settings = () => ({cwd:'C:\\synthetic',model:'synthetic-sol',effort:'medium',approvalPolicy:'on-request',sandboxPolicy:{type:'workspaceWrite',networkAccess:false}});
 function fixture() {
@@ -57,4 +58,18 @@ test('new native settings invalidate the selection and native failures remain vi
   service.rpc.hub.request=async(...args)=>{if(args[1]==='thread/settings/update')throw Error('Native requirements rejected change');return request(...args);};
   await assert.rejects(updatePermissions(service,'chat',{profileId:'synthetic-full',expectedRevision:snapshot.expectedRevision}),/Native requirements/);
   assert.equal(service.settings.get('chat'),saved);
+});
+test('A to B to A owner handoff cannot revive an earlier permission selection',async()=>{
+  const {service,owner,calls}=fixture();const rpc=service.rpc;
+  owner.epoch='owner-A';rpc.fallback={epoch:1};rpc.hub.routeEpochs=new Map([['chat','initial-route']]);
+  rpc.epochFor=RoutedRpc.prototype.epochFor.bind(rpc);service.subscribed.set('chat',rpc.epochFor('chat'));
+  const snapshot=await permissionSnapshot(service,'chat');calls.length=0;
+  const request=rpc.hub.request;rpc.hub.request=async(...args)=>{
+    const result=await request(...args);
+    rpc.hub.routes.set('chat',{epoch:'owner-B'});rpc.hub.routeEpochs.set('chat','replacement-route');
+    rpc.hub.routes.set('chat',owner);rpc.hub.routeEpochs.set('chat','returned-route');
+    return result;
+  };
+  await assert.rejects(updatePermissions(service,'chat',{profileId:'synthetic-full',expectedRevision:snapshot.expectedRevision}));
+  assert.equal(calls.length,1);assert.equal(calls[0].method,'permissionProfile/list');
 });
