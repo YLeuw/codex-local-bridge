@@ -199,7 +199,8 @@ export function createBridgeServer({
       if (url.pathname.startsWith('/api/') && !available())
         throw new HttpError(
           503,
-          'Phone access is disabled on this PC. Use the local app to re-pair.'
+          'Phone access is disabled on this PC. Use the local app to re-pair.',
+          'phone_access_disabled'
         );
       if (restoreBlocked && url.pathname.startsWith('/api/') && url.pathname !== '/api/status')
         throw new HttpError(
@@ -364,7 +365,8 @@ export function createBridgeServer({
   installLiveSocket(server, {
     localUpgradePaths: ['/api/owner', '/api/editor-host'],
     validate(req) {
-      if (!available()) throw new HttpError(503, 'Phone access is disabled on this PC.');
+      if (!available())
+        throw new HttpError(503, 'Phone access is disabled on this PC.', 'phone_access_disabled');
       if (restoreBlocked)
         throw new HttpError(503, 'Restored state requires delivery reconciliation.');
       refreshPublicConfig();

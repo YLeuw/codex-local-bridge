@@ -76,36 +76,51 @@ export class DeviceIdentity {
   constructor({
     fetcher = globalThis.fetch.bind(globalThis),
     transport = () => null,
-    onChange = () => {}
+    onChange = () => {},
+    checkAccess = () => {},
+    onAccessDisabled = () => {}
   } = {}) {
     this.fetcher = fetcher;
     this.transport = transport;
     this.onChange = onChange;
+    this.checkAccess = checkAccess;
+    this.onAccessDisabled = onAccessDisabled;
     this.enabled = false;
     this.pool = [];
   }
   async raw(path, data) {
-    const live = this.transport(path, data);
-    if (live) return live;
-    const response = await this.fetcher(path, {
-        credentials: 'same-origin',
-        cache: 'no-store',
-        signal: AbortSignal.timeout(15000),
-        ...(data !== undefined
-          ? {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(data)
-            }
-          : {})
-      }),
-      value = await response.json();
-    if (!response.ok)
-      throw Object.assign(Error(value.error || 'Device pairing failed.'), {
-        status: response.status,
-        code: value.code
-      });
-    return value;
+    this.checkAccess();
+    try {
+      const live = this.transport(path, data);
+      if (live) {
+        const value = await live;
+        this.checkAccess();
+        return value;
+      }
+      const response = await this.fetcher(path, {
+          credentials: 'same-origin',
+          cache: 'no-store',
+          signal: AbortSignal.timeout(15000),
+          ...(data !== undefined
+            ? {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(data)
+              }
+            : {})
+        }),
+        value = await response.json();
+      if (!response.ok)
+        throw Object.assign(Error(value.error || 'Device pairing failed.'), {
+          status: response.status,
+          code: value.code
+        });
+      this.checkAccess();
+      return value;
+    } catch (error) {
+      if (error.code === 'phone_access_disabled') this.onAccessDisabled(error);
+      throw error;
+    }
   }
   async signature(payload) {
     const key = this.key || (this.key = await browserKey());

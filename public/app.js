@@ -36,7 +36,7 @@ let listTimer;
 let olderBacklog=[];
 let navigation=0;
 const loadedBuild=document.querySelector('meta[name="bridge-build"]')?.content;
-const deviceIdentity=new DeviceIdentity({transport:(path,body)=>socket?.ready?socket.request({path,body}):null,onChange:device=>{const button=$('devices');if(button){button.textContent=device?.status==='approved'?'Devices':'Pair browser';button.title=device?`Browser ${device.status}`:'Pair this browser';}}});
+const deviceIdentity=new DeviceIdentity({checkAccess:requirePhoneAccess,onAccessDisabled:showPhoneDisabled,transport:(path,body)=>socket?.ready?socket.request({path,body}):null,onChange:device=>{const button=$('devices');if(button){button.textContent=device?.status==='approved'?'Devices':'Pair browser';button.title=device?`Browser ${device.status}`:'Pair this browser';}}});
 
 let scheduleDraft = null, scheduleSaving = false, schedulesReading = false;
 let schedulesAgain = false;
@@ -90,13 +90,27 @@ $('queue-edit-form').onsubmit=e=>{
   if (queueEdit) queueAction('edit',queueEdit.item,queueEdit.detail,$('queue-edit-text').value);
 };
 
-const attachments=imageDrafts({render:renderHeader,notice,changed:()=>composerDrafts.touch(),release:image=>api('/api/uploads/'+image+'/release',{requestId:id()}),upload:async file=>{
+const attachments=imageDrafts({render:renderHeader,notice,changed:()=>composerDrafts.touch(),release:image=>api('/api/uploads/'+image+'/release',{requestId:id()}),upload:uploadImage});
+async function uploadImage(file) {
+  requirePhoneAccess();
   const binary=new Uint8Array(await file.arrayBuffer());
+  requirePhoneAccess();
   const proof=await deviceIdentity.proof('/api/uploads',{mime:file.type},binary);
-  if(socket?.ready)return socket.request({path:'/api/uploads',body:{mime:file.type},binary,...(proof?{proof}:{})});
-  const response=await fetch('/api/uploads',{method:'POST',headers:{'Content-Type':file.type,...(proof?{'X-Bridge-Device-Proof':JSON.stringify(proof)}:{})},body:file});
-  const result=await response.json();if(!response.ok)throw Error(result.error);return result;
-}});
+  requirePhoneAccess();
+  try {
+    if(socket?.ready){
+      const result=await socket.request({path:'/api/uploads',body:{mime:file.type},binary,...(proof?{proof}:{})});
+      requirePhoneAccess();return result;
+    }
+    const response=await fetch('/api/uploads',{method:'POST',headers:{'Content-Type':file.type,...(proof?{'X-Bridge-Device-Proof':JSON.stringify(proof)}:{})},body:file});
+    const result=await response.json();
+    if(!response.ok)throw Object.assign(Error(result.error||'Photo upload failed.'),{status:response.status,code:result.code});
+    requirePhoneAccess();return result;
+  } catch(error) {
+    if(error.code==='phone_access_disabled')showPhoneDisabled();
+    throw error;
+  }
+}
 
 const childChats=new ChildChats({api,notice,anchorExists:itemId=>items.has(itemId)});
 const supervisorUI=installSupervisors({api,getThread:()=>state.threadId,childChats});
@@ -111,29 +125,52 @@ const composerDrafts=new ComposerDrafts({api,notice,onState:renderHeader,
 $('message').addEventListener('input',()=>composerDrafts.touch());
 $('composer').addEventListener('submit',()=>composerDrafts.touch());
 async function leaveDraft({navigating=false}={}){const form=$('composer'),session=composerDrafts.current;if(navigating)form.inert=true;try{await attachments.whenIdle();if(composerDrafts.current===session)await composerDrafts.leave(id());}finally{if(navigating)form.inert=false;}}
+function requirePhoneAccess() {
+  if (!state.phoneAccessDisabled) return;
+  const error = new Error('Phone access is turned off. Use the PC app to pair again.');
+  error.status = 503; error.code = 'phone_access_disabled'; throw error;
+}
+function showPhoneDisabled() {
+  const changed = !state.phoneAccessDisabled;
+  state.phoneAccessDisabled = true;
+  clearTimeout(reconnectTimer); reconnectTimer = null; pairToken = null;
+  closeTransport();
+  $('app').hidden = true; $('login').hidden = true; $('reconnecting').hidden = true;
+  $('phone-disabled').hidden = false;
+  if (changed) $('phone-disabled').focus?.({preventScroll:true});
+}
 async function api(url, data, proofRetried=false) {
+  requirePhoneAccess();
   if (socket?.ready && !['/api/login','/api/logout','/api/connect'].includes(url)) {
     try {
       const proof=data?await deviceIdentity.proof(url,data):undefined;
+      requirePhoneAccess();
       const frame={path:url,body:data,...(proof?{proof}:{})};
-      if (data?.mode==='queue' && data.requestId && url.endsWith('/send')) return await socket.queue(frame,()=>httpApi(url,data,true));
-      return await socket.request(frame);
+      const result = data?.mode==='queue' && data.requestId && url.endsWith('/send')
+        ? await socket.queue(frame,()=>httpApi(url,data,true)) : await socket.request(frame);
+      requirePhoneAccess();
+      return result;
     }
-    catch (e) { if(e.code==='device_nonce_invalid'&&data?.requestId&&!proofRetried){deviceIdentity.pool=[];return api(url,data,true);}if (e.status === 401) showLogin(); throw e; }
+    catch (e) { if(e.code==='phone_access_disabled')showPhoneDisabled();if(e.code==='device_nonce_invalid'&&data?.requestId&&!proofRetried){deviceIdentity.pool=[];return api(url,data,true);}if (e.status === 401) showLogin(); throw e; }
   }
   return httpApi(url,data);
 }
 async function httpApi(url,data,probe=false,proofRetried=false) {
+  requirePhoneAccess();
   let res,value;
   const proof=data&&!['/api/login','/api/logout'].includes(url)?await deviceIdentity.proof(url,data):undefined;
+  requirePhoneAccess();
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),data?45000:20000);
   try{
     res = await fetch(url, { signal:controller.signal,credentials: 'same-origin', ...(data ? { method: 'POST', headers: { 'Content-Type': 'application/json',...(proof?{'X-Bridge-Device-Proof':JSON.stringify(proof)}:{}) }, body: JSON.stringify(data) } : {}) });
     value = await res.json();
   }catch{
+    requirePhoneAccess();
     if(!probe)connectionLost();
     const error=new Error(data?'Connection lost. Check the chat before retrying. Your input is kept.':'Reconnecting to your PC…');error.network=true;throw error;
   }finally{clearTimeout(timeout);}
+  if (!res.ok && value.code==='phone_access_disabled') showPhoneDisabled();
+  requirePhoneAccess();
   if (!res.ok) {
     if(value.code==='device_nonce_invalid'&&data?.requestId&&!proofRetried){deviceIdentity.pool=[];return httpApi(url,data,probe,true);}
     if (res.status === 401) showLogin();
@@ -145,8 +182,9 @@ function notice(text, error = false) {
   $('notice').textContent = text; $('notice').classList.toggle('error', error); $('notice').hidden = false;
   clearTimeout(noticeTimer); noticeTimer = setTimeout(() => $('notice').hidden = true, error ? 14000 : 6000);
 }
-function showLogin() { clearTimeout(reconnectTimer);reconnectTimer=null;$('reconnecting').hidden=true;$('login').hidden = false; $('app').hidden = true; closeTransport(); }
+function showLogin() { if(state.phoneAccessDisabled)return;clearTimeout(reconnectTimer);reconnectTimer=null;$('reconnecting').hidden=true;$('login').hidden = false; $('app').hidden = true; closeTransport(); }
 async function login(token) {
+  requirePhoneAccess();
   pairToken=token;
   try{await api('/api/login', { token });}catch(e){if(!e.network)pairToken=null;throw e;}
   pairToken=null;$('login-error').textContent = ''; await boot();
@@ -165,7 +203,9 @@ $('connect-phone').onclick = async () => {
 $('close-phone').onclick = () => $('phone-dialog').close();
 
 async function refreshStatus() {
-  state.status = await api('/api/status');
+  const status = await api('/api/status');
+  requirePhoneAccess();
+  state.status = status;
   deviceIdentity.enabled=state.status.deviceAttribution?.required===true;
   $('devices').hidden=!deviceIdentity.enabled;
   if(deviceIdentity.enabled)deviceIdentity.ensure().catch(error=>notice(error.message,true));
@@ -668,6 +708,7 @@ function listChanged() {
   listTimer = setTimeout(() => { listTimer = null; refreshVisibleThreads().catch(() => {}); },180);
 }
 function receiveEvent(m) {
+  if (state.phoneAccessDisabled) return;
   const p = m.params || {};
   if(m.method==='bridge/devicesChanged'){
     if(p.deviceId===deviceIdentity.current?.id){deviceIdentity.invalidate();deviceIdentity.ensure().catch(error=>notice(error.message,true));}
@@ -718,12 +759,14 @@ function receiveEvent(m) {
   }
 }
 function subscribe() {
+  if (state.phoneAccessDisabled) return;
   const transport = socket, generation = viewGeneration;
   transport.request({subscribe:state.threadId,patches:true}).catch(e => {
     if (transport === socket && generation === viewGeneration && !e.network) notice(e.message,true);
   });
 }
 function startFallback() {
+  if (state.phoneAccessDisabled) return;
   fallback?.close();
   const source = fallback = new EventSource('/api/events'+(state.threadId ? '?threadId='+encodeURIComponent(state.threadId) : ''));
   source.onmessage = ({data}) => { if (source === fallback) receiveEvent(JSON.parse(data)); };
@@ -731,11 +774,13 @@ function startFallback() {
   source.onerror = () => { if (source === fallback) { closeTransport(); connectionLost(); } };
 }
 function connectEvents() {
+  if (state.phoneAccessDisabled) return;
   if (socket?.ready) { subscribe(); return; }
   if (socket) return;
   if (fallback) { startFallback(); return; }
   let opened = false;
   const transport = socket = new LiveSocket(receiveEvent,() => {
+    if (state.phoneAccessDisabled || socket !== transport) return;
     opened = true; streamConnected = true; renderHeader(); subscribe();
     refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {});refreshAttention();
   },() => {
@@ -745,10 +790,12 @@ function connectEvents() {
   });
 }
 async function boot() {
-  if (booting) return;
+  if (booting || state.phoneAccessDisabled) return;
   booting = true;
   try {
-    await refreshStatus(); $('login').hidden = true; $('app').hidden = false; initialized = true;
+    await refreshStatus();
+    if (state.phoneAccessDisabled) return;
+    $('login').hidden = true; $('app').hidden = false; initialized = true;
     const selected = new URLSearchParams(location.search).get('chat');
     if (selected) await openThread(selected); else connectEvents();
   } catch (e) {
@@ -759,14 +806,16 @@ async function boot() {
   finally { booting = false; }
 }
 function connectionLost() {
+  if (state.phoneAccessDisabled) return;
   staleThreadStatuses();streamConnected = false; $('host-label').textContent = 'Reconnecting…'; $('connection-dot').classList.remove('connected'); renderHeader();
   if ($('app').hidden) { $('login').hidden = true; $('reconnecting').hidden = false; }
   scheduleReconnect();
 }
 function scheduleReconnect(delay = 1200) {
-  if (reconnectTimer) return;
+  if (reconnectTimer || state.phoneAccessDisabled) return;
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
+    if (state.phoneAccessDisabled) return;
     try {
       if (pairToken) await login(pairToken);
       else if (!initialized || $('app').hidden) await boot();
@@ -775,6 +824,7 @@ function scheduleReconnect(delay = 1200) {
   },delay);
 }
 function maybeUpdate(){
+  if (state.phoneAccessDisabled) return;
   if ($('queue-edit').open || pendingQueueActions.size) return;
   if(updating||!loadedBuild||loadedBuild.includes('__')||!state.status?.buildId||state.status.buildId===loadedBuild)return;
   pendingBuild=true;
@@ -784,6 +834,7 @@ function maybeUpdate(){
 }
 $('message').addEventListener('input',()=>{if(pendingBuild)setTimeout(maybeUpdate,500);});
 function foreground() {
+  if (state.phoneAccessDisabled) return;
   if ($('app').hidden) { if ($('login').hidden) scheduleReconnect(0); return; }
   if (fallback) closeTransport();
   if (!socket?.ready) { scheduleReconnect(0); return; }

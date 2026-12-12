@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import { parse } from 'acorn';
+
+function fixture(responses, warm = false) {
+  const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const tree = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
+  const functions = tree.body.filter((node) => node.type === 'FunctionDeclaration');
+  const elements = new Map(), timers = new Map(), requests = [];
+  let serial = 0, transports = 0, closes = 0, proofs = 0;
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, {
+      hidden: id === 'login' || id === 'phone-disabled' || (id === 'app' && !warm), value: '', textContent: '',
+      classList: { add() {}, remove() {}, toggle() {} }
+    });
+    return elements.get(id);
+  };
+  const draft = { text: 'Unsubmitted synthetic draft', photos: [{ id: 'synthetic-photo' }] };
+  const attempt = { requestId: 'original-unsent-identity', text: draft.text };
+  element('message').value = draft.text;
+  const html = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  element('phone-disabled').textContent = (html.match(/<section\b[^>]*\bid="phone-disabled"[^>]*>([\s\S]*?)<\/section>/)?.[1] || '').replace(/<[^>]*>/g, ' ');
+  const context = vm.createContext({
+    AbortController, URLSearchParams,
+    fetch: async (url, options) => {
+      requests.push({ url, method: options?.method || 'GET' });
+      const response = responses[Math.min(requests.length - 1, responses.length - 1)];
+      return { ok: response.status === 200, status: response.status, json: async () => response.body };
+    },
+    setTimeout(fn, delay) { const timer = { id: ++serial, fn, delay }; timers.set(timer.id, timer); return timer; },
+    clearTimeout(timer) { if (timer) timers.delete(timer.id); },
+    $: element, booting: false, initialized: warm, reconnectTimer: null, pairToken: null,
+    state: { threadId: 'synthetic-chat' }, streamConnected: warm,
+    socket: warm ? { ready: false } : null, fallback: null,
+    location: { search: '' }, attachments: { items: draft.photos }, sendAttempt: attempt,
+    document: { hidden: false },
+    LiveSocket: class {
+      constructor(_receive, _opened, closed) { transports++; this.ready = false; this.closed = closed; }
+      close() { closes++; }
+    },
+    EventSource: class { constructor() { transports++; } close() { closes++; } },
+    deviceIdentity: { pool: [], proof: async () => { proofs++; throw Error('Must never request an action proof'); } }
+  });
+  vm.runInContext(functions.map((node) => source.slice(node.start, node.end)).join('\n'), context);
+  Object.assign(context, {
+    staleThreadStatuses() {}, renderHeader() {},
+    closeTransport() { closes++; context.socket = null; context.fallback = null; },
+    notice(message) { element('notice').textContent = message; element('notice').hidden = false; },
+    openThread: async () => {},
+    refreshStatus: () => context.httpApi('/api/status')
+  });
+  return { context, timers, requests, element, draft, attempt,
+    get transports() { return transports; }, get closes() { return closes; }, get proofs() { return proofs; },
+    async tick() { const pending = [...timers.values()]; timers.clear(); for (const timer of pending) await timer.fn(); }
+  };
+}
+
+for (const warm of [false, true]) {
+  test(`${warm ? 'warm' : 'cold'} disabled phone access stops automatic recovery and retains unsent input`, async () => {
+    const f = fixture([{ status: 503, body: { code: 'phone_access_disabled', error: 'Phone access is disabled.' } }], warm);
+    if (warm) { f.context.connectionLost(); await f.tick(); }
+    else await f.context.boot();
+    const visible = ['phone-disabled', 'notice', 'login-error', 'host-label'].filter((id) => !f.element(id).hidden).map((id) => f.element(id).textContent).join(' ');
+    assert.match(visible, /(?:local|PC|computer).*(?:pair|enable|access)|(?:pair|enable).*(?:local|PC|computer)/i,
+      'Permanent disablement must explain the local-PC operator/re-pair action');
+    assert.equal(f.context.reconnectTimer, null);
+    assert.equal(f.context.state.phoneAccessDisabled, true);
+    assert.equal(f.element('phone-disabled').hidden, false);
+    assert.equal(f.element('app').hidden, true);
+    assert.equal(f.element('login').hidden, true);
+    assert.equal(f.element('reconnecting').hidden, true);
+    assert.equal(f.timers.size, 0, 'No permanent-error retry timer may remain');
+    assert.ok(f.closes > 0, 'Existing transports must be closed');
+    const count = f.requests.length;
+    for (let n = 0; n < 3; n++) {
+      f.context.foreground(); // actual visibility/online/pageshow handlers delegate here
+      f.context.connectionLost(); // a late socket callback must not re-arm recovery
+      await f.tick();
+    }
+    const disabled = (error) => error.code === 'phone_access_disabled';
+    await assert.rejects(f.context.api('/api/status'), disabled);
+    await assert.rejects(f.context.httpApi('/api/status'), disabled);
+    await assert.rejects(f.context.api('/api/threads/synthetic-chat/send', f.attempt), disabled);
+    await assert.rejects(f.context.httpApi('/api/threads/synthetic-chat/send', f.attempt), disabled);
+    f.context.connectEvents();
+    f.context.startFallback();
+    f.context.scheduleReconnect(0);
+    await f.tick();
+    assert.equal(f.requests.length, count);
+    assert.equal(f.transports, 0);
+    assert.equal(f.proofs, 0, 'Disabled access must be checked before asking for a device proof');
+    assert.ok(f.requests.every((request) => request.method === 'GET'), 'Recovery must never replay actions');
+    assert.equal(f.element('message').value, f.draft.text);
+    assert.equal(f.context.attachments.items, f.draft.photos);
+    assert.equal(f.context.sendAttempt, f.attempt);
+  });
+}
+
+test('a genuinely transient structured503 still recovers without replaying unsent input', async () => {
+  const f = fixture([
+    { status: 503, body: { code: 'backend_unavailable', error: 'Starting.' } },
+    { status: 200, body: { backendReady: true } }
+  ]);
+  await f.context.boot();
+  assert.ok(f.timers.size > 0);
+  await f.tick();
+  assert.equal(f.requests.length, 2);
+  assert.equal(f.element('app').hidden, false);
+  assert.equal(f.transports, 1);
+  assert.equal(f.element('message').value, f.draft.text);
+  assert.equal(f.context.attachments.items, f.draft.photos);
+  assert.equal(f.context.sendAttempt, f.attempt);
+});

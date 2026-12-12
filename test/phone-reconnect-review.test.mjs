@@ -9,7 +9,7 @@ import { parse } from 'acorn';
 function bootFixture(responses) {
   const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const tree = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
-  const names = new Set(['httpApi', 'boot', 'connectionLost', 'scheduleReconnect', 'showLogin']);
+  const names = new Set(['httpApi', 'boot', 'connectionLost', 'scheduleReconnect', 'showLogin', 'requirePhoneAccess', 'showPhoneDisabled']);
   const functions = tree.body.filter(
     (node) => node.type === 'FunctionDeclaration' && names.has(node.id.name)
   );

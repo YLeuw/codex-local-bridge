@@ -38,7 +38,7 @@ Investigate a failing check before changing its expectation. Add regression cove
 
 ## Browser fixtures
 
-Install Playwright WebKit, then run all six maintained checks:
+Install Playwright WebKit, then run the maintained checks:
 
 ```sh
 npx playwright install webkit
@@ -51,9 +51,10 @@ node scripts/live-ui-browser-check.mjs --webkit
 node scripts/child-stream-browser-check.mjs --webkit
 node scripts/queue-browser-check.mjs --webkit
 node scripts/device-browser-check.mjs --webkit
+node scripts/phone-recovery-browser-check.mjs
 ```
 
-On Linux, WebKit also needs system dependencies; CI uses `npx playwright install --with-deps webkit`. Without `--webkit`, the scripts use an installed Google Chrome browser. The fixtures exercise the application UI and encrypted channel with synthetic data at the iPhone 13 Pro viewport. They do not establish exhaustive accessibility, physical-device, Windows installation, or upstream native compatibility.
+On Linux, WebKit also needs system dependencies; CI uses `npx playwright install --with-deps webkit`. The commands above select WebKit; the phone-recovery check always uses it. The fixtures exercise the application UI and encrypted channel with synthetic data at the iPhone 13 Pro viewport. They do not establish exhaustive accessibility, physical-device, Windows installation, or upstream native compatibility.
 
 ## Companion package verification
 

@@ -35,7 +35,14 @@ export function imageDrafts({upload,render,notice,changed=()=>{},release=async()
       if(mine!==generation||!drafts.includes(draft))continue;
       draft.preview=URL.createObjectURL(file);draw();
       try{const result=await upload(file);draft.id=result.id;if(draft.cancelled)void release(result.id).catch(()=>{});else if(drafts.includes(draft))changed();}
-      catch(error){if(drafts.includes(draft)){drafts.splice(drafts.indexOf(draft),1);changed();notice(error.message,true);}URL.revokeObjectURL(draft.preview);}
+      catch(error){
+        if(drafts.includes(draft)){
+          if(error.code==='phone_access_disabled')draft.error=error.message;
+          else drafts.splice(drafts.indexOf(draft),1);
+          changed();notice(error.message,true);
+        }
+        if(!drafts.includes(draft))URL.revokeObjectURL(draft.preview);
+      }
       draw();
     }
   }
