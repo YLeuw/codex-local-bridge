@@ -418,6 +418,17 @@ export class BridgeService extends EventEmitter {
           ...this.settings.get(id),
           ...(resumed.collaborationMode ? { collaborationMode: resumed.collaborationMode } : {}),
           ...(resumed.model ? { model: resumed.model } : {}),
+          ...(resumed.cwd !== undefined ? { cwd: resumed.cwd } : {}),
+          ...(resumed.approvalPolicy !== undefined
+            ? { approvalPolicy: resumed.approvalPolicy }
+            : {}),
+          ...(resumed.approvalsReviewer !== undefined
+            ? { approvalsReviewer: resumed.approvalsReviewer }
+            : {}),
+          ...(resumed.sandbox !== undefined ? { sandboxPolicy: resumed.sandbox } : {}),
+          ...(resumed.activePermissionProfile !== undefined
+            ? { activePermissionProfile: resumed.activePermissionProfile }
+            : {}),
           ...(resumed.reasoningEffort !== undefined ? { effort: resumed.reasoningEffort } : {}),
           ...(resumed.serviceTier !== undefined ? { serviceTier: resumed.serviceTier } : {})
         });
