@@ -436,8 +436,10 @@ export class BridgeService extends EventEmitter {
     }
   }
 
-  async activeTurn(id) {
+  async activeTurn(id, assertCurrent = () => {}) {
+    assertCurrent();
     const { thread } = await this.rpc.request('thread/read', { threadId: id, includeTurns: false });
+    assertCurrent();
     if (['idle', 'notLoaded'].includes(thread?.status?.type)) {
       this.active.delete(id);
       return null;
@@ -449,6 +451,7 @@ export class BridgeService extends EventEmitter {
       sortDirection: 'desc',
       itemsView: 'notLoaded'
     });
+    assertCurrent();
     return turns.data.find((t) => t.status === 'inProgress') || null;
   }
 
@@ -1539,17 +1542,40 @@ export class BridgeService extends EventEmitter {
   async stop(id, turnId) {
     checkId(id);
     if (turnId) checkId(turnId);
+    const ownerEpoch = this.rpc.epochFor?.(id) ?? this.rpc.epoch;
+    const assertCurrent = () => {
+      if (!this.disposed && (this.rpc.epochFor?.(id) ?? this.rpc.epoch) === ownerEpoch) return;
+      throw new HttpError(
+        503,
+        'The original Stop may have completed before its connection changed. Check its saved receipt before retrying.',
+        'delivery_unknown'
+      );
+    };
+    const awaitCurrent = async (operation) => {
+      let result;
+      try {
+        result = await operation;
+      } catch (error) {
+        assertCurrent();
+        throw error;
+      }
+      assertCurrent();
+      return result;
+    };
     // The local queue must honor Stop while native ownership/goal reads wait.
     // Exact turn validation below still prevents interrupting a replacement.
     this.pauseQueue(id, turnId);
-    await this.attach(id);
+    assertCurrent();
+    await awaitCurrent(this.attach(id));
     const known = this.active.get(id);
     // A native turn notification already supplies the exact interrupt target.
     // The engine also checks turnId if a new turn wins the race to interrupt.
-    const [{ goal }, observedTurn] = await Promise.all([
-      this.rpc.request('thread/goal/get', { threadId: id }),
-      turnId && known?.id === turnId ? known : this.activeTurn(id)
-    ]);
+    const [{ goal }, observedTurn] = await awaitCurrent(
+      Promise.all([
+        this.rpc.request('thread/goal/get', { threadId: id }),
+        turnId && known?.id === turnId ? known : this.activeTurn(id, assertCurrent)
+      ])
+    );
     if (turnId && turnId !== observedTurn?.id)
       throw new HttpError(
         409,
@@ -1559,9 +1585,15 @@ export class BridgeService extends EventEmitter {
     const goalPaused = goal?.status === 'active';
     // Stop is an explicit user action. Pause the goal before interrupting, so
     // its next automatic continuation cannot immediately restart the work.
-    if (goalPaused)
-      await this.rpc.request('thread/goal/set', { threadId: id, status: 'paused', origin: 'user' });
-    const current = goalPaused ? await this.activeTurn(id) : observedTurn;
+    if (goalPaused) {
+      assertCurrent();
+      await awaitCurrent(
+        this.rpc.request('thread/goal/set', { threadId: id, status: 'paused', origin: 'user' })
+      );
+    }
+    const current = goalPaused
+      ? await awaitCurrent(this.activeTurn(id, assertCurrent))
+      : observedTurn;
     if (!current && goalPaused) {
       this.pauseQueue(id);
       return { threadId: id, status: 'goal_paused', goalPaused: true };
@@ -1573,7 +1605,16 @@ export class BridgeService extends EventEmitter {
         'turn_changed'
       );
     this.pauseQueue(id, current.id);
-    await this.rpc.request('turn/interrupt', { threadId: id, turnId: current.id });
+    assertCurrent();
+    try {
+      // The reply is scoped to the owner that admitted this exact interrupt.
+      // Its successful ACK settles that original request even after a handoff;
+      // no further routed operation or cache mutation follows this boundary.
+      await this.rpc.request('turn/interrupt', { threadId: id, turnId: current.id });
+    } catch (error) {
+      assertCurrent();
+      throw error;
+    }
     return { threadId: id, turnId: current.id, status: 'stop_requested', goalPaused };
   }
 
