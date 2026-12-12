@@ -31,13 +31,14 @@ export class PendingRequestsView {
         card?.node.remove(); card = this.create(a); card.signature = signature;
         this.cards.set(a.id, card); this.container.append(card.node);
       }
+      const wasUnverified = card.request?.status === 'unverified';
       card.request = a;
       card.collapse?.(this.isDismissed(a));
       if (!card.busy && a.status && a.status !== 'pending') {
         card.controls.disabled = true;
         card.offline=a.status==='offline';
         card.status.textContent = card.offline?'Waiting for Codex to reconnect. Your answers are kept here.':a.status==='unverified'?'Check this request in Codex before answering here.':a.status === 'queued' ? 'Answer queued. It will reach Codex when this chat is ready.' : a.status === 'sending' ? 'Sending answer…' : 'Answer delivery is uncertain. Check the chat before trying again.';
-      }else if(!card.busy&&card.offline){
+      }else if(!card.busy&&(card.offline||(wasUnverified&&a.status==='pending'))){
         card.offline=false;card.controls.disabled=false;card.status.textContent='';
       }
     }

@@ -51,13 +51,21 @@ export class RequestLifecycle extends EventEmitter {
     // Replays retain the card and draft. A changed callback or engine scope
     // receives a different browser ID, even if a native request ID is reused.
     const key = requestKey(m.id),
-      previous = this.requestIds.get(key);
+      previous = this.requestIds.get(key),
+      existing = previous ? this.approvals.get(previous) : undefined;
     if (
-      previous &&
-      this.approvals.get(previous)?.method === m.method &&
-      JSON.stringify(this.approvals.get(previous)?.params) === JSON.stringify(m.params)
-    )
+      existing &&
+      existing.method === m.method &&
+      JSON.stringify(existing.params) === JSON.stringify(m.params)
+    ) {
+      // Fresh native replay verifies an unsent card without changing its identity
+      // or retrying any response that is sending or has an uncertain outcome.
+      if (existing.status === 'unverified') {
+        existing.status = 'pending';
+        this.emit('event', { method: 'bridge/approval', params: { threadId: m.params?.threadId } });
+      }
       return;
+    }
     if (previous) {
       this.approvals.delete(previous);
       this.answering

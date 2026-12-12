@@ -15,13 +15,16 @@ const callback = (owner, id = 7) => ({
   params: { threadId, turnId: 'synthetic-turn', command: 'synthetic-command' }
 });
 
-function fixture(t) {
+function fixture(t, { rejectResponse = false } = {}) {
   const responses = [], events = [];
   const lifecycle = new RequestLifecycle({
     rpc: {
       epoch: 1,
       canRespond: () => true,
-      respond: async (id, result) => { responses.push({ id, result }); }
+      respond: async (id, result) => {
+        responses.push({ id, result });
+        if (rejectResponse) throw new Error('Synthetic response delivery uncertain');
+      }
     },
     savedQuestions: new EventEmitter(),
     read: async () => {},
@@ -97,6 +100,75 @@ test('same-engine replay preserves browser card identities and numeric versus st
   assert.deepEqual(f.lifecycle.views(threadId), before);
   f.lifecycle.snapshot(inventory('engine-A', [textual.id]));
   assert.deepEqual(f.lifecycle.views(threadId), [before[1]]);
+  assert.deepEqual(f.responses, []);
+});
+
+test('exact original-engine replay restores an unverified question without replacing its card or sending an answer', async t => {
+  const f = fixture(t), question = callback('engine-A');
+  f.lifecycle.receive(question);
+  const original = f.lifecycle.views(threadId)[0];
+  f.lifecycle.snapshot(inventory('engine-A', [], false));
+  assert.equal(f.lifecycle.views(threadId)[0].status, 'unverified');
+  f.lifecycle.receive(structuredClone(question));
+  f.lifecycle.snapshot(inventory('engine-A', [question.id]));
+  const restored = f.lifecycle.views(threadId)[0];
+  assert.equal(restored.id, original.id);
+  assert.equal(restored.status, 'pending', 'An exact authoritative callback replay must restore answerability');
+  assert.deepEqual(f.responses, []);
+  const answer = f.lifecycle.answer(original.id, { threadId, decision: 'decline' });
+  await new Promise(setImmediate);
+  assert.deepEqual(f.responses, [{ id: question.id, result: { decision: 'decline' } }]);
+  f.lifecycle.resolve(question.id);
+  assert.deepEqual(await answer, { status: 'answered' });
+  assert.equal(f.responses.length, 1);
+  assert.deepEqual(f.lifecycle.views(threadId), []);
+});
+
+test('exact replay does not reset a sending answer or produce a second response', async t => {
+  const f = fixture(t), question = callback('engine-A');
+  f.lifecycle.receive(question);
+  const original = f.lifecycle.views(threadId)[0];
+  const answer = f.lifecycle.answer(original.id, { threadId, decision: 'decline' });
+  answer.catch(() => {});
+  await new Promise(setImmediate);
+  try {
+    f.lifecycle.receive(structuredClone(question));
+    f.lifecycle.snapshot(inventory('engine-A', [question.id]));
+    assert.equal(f.lifecycle.views(threadId)[0].id, original.id);
+    assert.equal(f.lifecycle.views(threadId)[0].status, 'sending');
+    await assert.rejects(f.lifecycle.answer(original.id, { threadId, decision: 'decline' }),
+      error => error.code === 'delivery_unknown');
+    assert.equal(f.responses.length, 1);
+  } finally {
+    f.lifecycle.resolve(question.id);
+    await answer;
+  }
+});
+
+test('exact replay cannot reset uncertain delivery after the actual response transport rejects', async t => {
+  const f = fixture(t, { rejectResponse: true }), question = callback('engine-A');
+  f.lifecycle.receive(question);
+  const original = f.lifecycle.views(threadId)[0];
+  await assert.rejects(f.lifecycle.answer(original.id, { threadId, decision: 'decline' }),
+    /Synthetic response delivery uncertain/);
+  assert.equal(f.lifecycle.views(threadId)[0].status, 'unknown');
+  f.lifecycle.receive(structuredClone(question));
+  f.lifecycle.snapshot(inventory('engine-A', [question.id]));
+  assert.equal(f.lifecycle.views(threadId)[0].id, original.id);
+  assert.equal(f.lifecycle.views(threadId)[0].status, 'unknown');
+  await assert.rejects(f.lifecycle.answer(original.id, { threadId, decision: 'decline' }),
+    error => error.code === 'delivery_unknown');
+  assert.equal(f.responses.length, 1, 'Uncertain delivery must not be automatically or explicitly resent');
+});
+
+test('foreign-engine replay and inventory cannot restore A from unverified', t => {
+  const f = fixture(t), question = callback('engine-A');
+  f.lifecycle.receive(question);
+  const original = f.lifecycle.views(threadId)[0];
+  f.lifecycle.snapshot(inventory('engine-A', [], false));
+  f.lifecycle.receive(callback('engine-B'));
+  f.lifecycle.snapshot(inventory('engine-B', [scoped('engine-B', 7)]));
+  assert.equal(f.lifecycle.views(threadId).find(card => card.id === original.id)?.status, 'unverified');
   assert.deepEqual(f.responses, []);
 });
 
