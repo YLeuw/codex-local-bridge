@@ -14,7 +14,7 @@ async function fixture(t) {
   const rpc = new RoutedRpc(fallback, hub), service = new BridgeService(rpc, { workspaces: [] });
   t.after(() => { service.dispose(); rpc.dispose(); for (const ws of sockets) ws.terminate(); hub.close(); server.close(); });
   return {
-    rpc, service,
+    rpc, service, fallback,
     async connect(ownerId, threads) {
       const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/api/owner`, { headers: { Authorization: 'Bearer synthetic-only' } });
       sockets.push(ws); await once(ws, 'open');
@@ -24,6 +24,9 @@ async function fixture(t) {
     },
     async claim(ws, threadId) {
       const changed = once(hub, 'routeChanged'); ws.send(JSON.stringify({ type: 'claim', threadId })); await changed;
+    },
+    async disconnect(ws) {
+      const changed = once(hub, 'routeChanged'); ws.close(); await changed;
     },
     async native(ws, message) {
       // Ping/pong is an ordered transport barrier even if the native frame is correctly filtered.
@@ -41,6 +44,30 @@ test('A-B-A route replacement creates a new per-thread lifetime without changing
   await f.claim(a, 'target');
   assert.notEqual(f.rpc.epochFor('target'), first, 'returning connection must not revive old attachment authority');
   assert.equal(f.rpc.epochFor('unrelated'), unrelated, 'another chat must keep its existing lifetime');
+});
+
+test('fallback-native-fallback handoff rejects pre-handoff resume without hiding later fallback reconnects', { timeout: 3000 }, async t => {
+  const f = await fixture(t), pending = [];
+  f.fallback.request = (method, params) => {
+    assert.equal(method, 'thread/resume'); assert.equal(params.threadId, 'target');
+    return new Promise(resolve => pending.push(resolve));
+  };
+  const old = f.service.attach('target').then(() => undefined, error => error);
+  assert.equal(pending.length, 1);
+  const native = await f.connect('synthetic-native', ['target']);
+  await f.disconnect(native);
+  pending[0]({ model: 'synthetic-pre-handoff', reasoningEffort: 'high' });
+  assert.ok(await old instanceof Error, 'return to fallback must not revive pre-handoff attachment authority');
+  assert.equal(f.service.settings.has('target'), false);
+  assert.equal(f.service.subscribed.has('target'), false);
+  const fresh = f.service.attach('target'); assert.equal(pending.length, 2);
+  pending[1]({ model: 'synthetic-current-fallback' }); await fresh;
+  assert.equal(f.service.settings.get('target').model, 'synthetic-current-fallback');
+  f.fallback.epoch++;
+  const reconnect = f.service.attach('target');
+  assert.equal(pending.length, 3, 'a retained handoff marker must not mask fallback process replacement');
+  pending[2]({ model: 'synthetic-reconnected-fallback' }); await reconnect;
+  assert.equal(f.service.settings.get('target').model, 'synthetic-reconnected-fallback');
 });
 
 test('former owner settings cannot change current conversation state while current owner notifications still work', { timeout: 3000 }, async t => {

@@ -61,7 +61,8 @@ export class OwnerHub extends EventEmitter {
     ws.on('close',()=>{
       clearTimeout(ready);clearInterval(heartbeat);if(!owner)return;
       if(this.owners.get(owner.id)===owner)this.owners.delete(owner.id);
-      for(const id of owner.threads)if(this.routes.get(id)===owner){this.routes.delete(id);this.routeEpochs.delete(id);this.emit('routeChanged',id);}
+      // Retain the last route revision so returning to fallback cannot revive old reads.
+      for(const id of owner.threads)if(this.routes.get(id)===owner){this.routes.delete(id);this.emit('routeChanged',id);}
       this.saveStatus();
       for(const p of owner.pending.values()){clearTimeout(p.timer);p.reject(Error('The editor connection closed. Check delivery before retrying.'));}
       owner.pending.clear();
@@ -130,7 +131,12 @@ export class RoutedRpc extends EventEmitter {
   get epoch(){return this.fallback.epoch;}
   pendingRequests(){return this.hub.pendingRequests();}
   canRespond(id){const key=unscoped(id);return key?this.hub.owners.get(key[1])?.ws.readyState===WebSocket.OPEN:Boolean(this.fallback.ready);}
-  epochFor(id){return this.hub.routeEpochs?.get(id) ?? this.hub.routes.get(id)?.epoch ?? this.epoch;}
+  epochFor(id){
+    const owner=this.hub.routes.get(id),routeEpoch=this.hub.routeEpochs?.get(id);
+    if(owner)return routeEpoch ?? owner.epoch ?? this.epoch;
+    // Both route handoffs and fallback reconnects invalidate earlier observations.
+    return routeEpoch===undefined?this.epoch:JSON.stringify(['fallback',routeEpoch,this.epoch]);
+  }
   request(method,params={},timeout){const owner=this.hub.routes.get(params.threadId);return owner?this.hub.request(owner,method,params,timeout):this.fallback.request(method,params,timeout);}
   respond(id,result){return unscoped(id)?this.hub.respond(id,result):this.fallback.respond(id,result);}
   reject(id,message){return unscoped(id)?this.hub.respond(id,undefined,{code:-32601,message}):this.fallback.reject(id,message);}
