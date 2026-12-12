@@ -342,7 +342,7 @@ async function dispatchAction(req, method, url, getBody) {
   if(url.pathname==='/api/supervisors'&&method==='POST'){
     const b=await getBody();return journal.run(b.requestId,'supervisor:create',b,()=>supervisor.create(b),clientSurface(req));
   }
-  const supervisorAction=/^\/api\/supervisors\/([a-zA-Z0-9_-]+)\/(prompt|stop|close)$/.exec(url.pathname);
+  const supervisorAction=/^\/api\/supervisors\/([a-zA-Z0-9_-]+)\/(reopen|prompt|stop|close)$/.exec(url.pathname);
   if(supervisorAction&&method==='POST'){
     const b=await getBody(),parent=supervisorAction[1],action=supervisorAction[2];
     return journal.run(b.requestId,`supervisor:${action}:${parent}`,b,()=>supervisor[action](parent,b),clientSurface(req));
