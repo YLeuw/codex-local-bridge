@@ -17,9 +17,9 @@ import { SecureChannel, encryptedProtocol } from '../src/channel-crypto.mjs';
 export async function supervisorMain(args = process.argv.slice(2)) {
   const [action, ...rest] = args,
     options = {};
-  if (!['prepare', 'list', 'start', 'prompt', 'stop', 'close', 'watch'].includes(action))
+  if (!['prepare', 'list', 'start', 'reopen', 'prompt', 'stop', 'close', 'watch'].includes(action))
     throw Error(
-      'Use chat-supervisor.mjs prepare|list|start|prompt|stop|close|watch --runtime <directory> [--parent <main-chat>] [--input <encrypted-request-file>]. Prepare reads JSON from stdin and saves encrypted input without sending it.'
+      'Use chat-supervisor.mjs prepare|list|start|reopen|prompt|stop|close|watch --runtime <directory> [--parent <main-chat>] [--input <encrypted-request-file>]. Prepare reads JSON from stdin and saves encrypted input without sending it.'
     );
   for (let i = 0; i < rest.length; i += 2) {
     if (!['--runtime', '--parent', '--input'].includes(rest[i]) || !rest[i + 1] || options[rest[i]])
@@ -277,7 +277,7 @@ export async function supervisorMain(args = process.argv.slice(2)) {
       readProtectedFile(path.resolve(options['--input']), loadStorageCipher(runtime))
     );
   if (action !== 'start' && !parent) throw Error('Choose --parent for this action.');
-  if (['start', 'prompt', 'stop'].includes(action) && !options['--input'])
+  if (['start', 'reopen', 'prompt', 'stop'].includes(action) && !options['--input'])
     throw Error(
       'Provide an encrypted --input file. Prompts are never accepted on the command line.'
     );
