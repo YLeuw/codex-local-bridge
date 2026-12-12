@@ -1,0 +1,325 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import net from 'node:net';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { WebSocketServer } from 'ws';
+import { localDeviceRequest, localDeviceRead } from '../scripts/device-control.mjs';
+import { canonicalDevicePayload } from '../src/device-attribution.mjs';
+import { loadStorageCipher, isProtected, readProtectedFile } from '../src/protected-storage.mjs';
+import { readReceiptFile } from '../src/receipt-store.mjs';
+
+const thread = 'synthetic-composer-thread';
+const baseRoute = `/api/threads/${thread}/composer-attempts`;
+const canary = 'SYNTHETIC_COMPOSER_RELOAD_SECRET_93471';
+async function until(read, predicate, timeout = 30000) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    try {
+      const result = await read();
+      if (predicate(result)) return result;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 40));
+  }
+  throw Error('Synthetic server readiness condition did not settle.');
+}
+
+test(
+  'isolated Windows server preserves signed composer intents independently of backend readiness',
+  { skip: process.platform !== 'win32', timeout: 90000 },
+  async (t) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-composer-server-'));
+    let child,
+      online = true;
+    const calls = [],
+      queue = [],
+      backend = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await once(backend, 'listening');
+    t.after(async () => {
+      if (child && child.exitCode === null && child.signalCode === null) {
+        const exited = once(child, 'exit');
+        child.kill();
+        await exited;
+      }
+      for (const ws of backend.clients) ws.terminate();
+      await new Promise((resolve) => backend.close(resolve));
+      const actual = fs.realpathSync(root);
+      assert.equal(path.dirname(actual), fs.realpathSync(os.tmpdir()));
+      assert.ok(path.basename(actual).startsWith('bridge-composer-server-'));
+      fs.rmSync(actual, { recursive: true });
+    });
+    backend.on('connection', (ws) => {
+      if (!online) return ws.terminate();
+      ws.on('message', (raw) => {
+        const message = JSON.parse(raw);
+        if (message.id === undefined) return;
+        calls.push(message);
+        let result = {};
+        if (message.method === 'thread/read')
+          result = {
+            thread: {
+              id: thread,
+              name: 'Synthetic composer',
+              status: { type: 'active' },
+              turns: []
+            }
+          };
+        if (message.method === 'thread/list' || message.method === 'thread/loaded/list')
+          result = { data: [], nextCursor: null };
+        if (message.method === 'thread/turns/list')
+          result = { data: [{ id: 'synthetic-active-turn', status: 'inProgress', items: [] }] };
+        if (message.method === 'thread/queue/list') result = { data: queue, nextCursor: null };
+        if (message.method === 'thread/queue/add') {
+          const row = {
+            id: 'synthetic-queue-' + queue.length,
+            clientUserMessageId: message.params.clientUserMessageId,
+            input: message.params.input
+          };
+          queue.push(row);
+          result = { queuedSubmission: row };
+        }
+        if (message.method === 'thread/goal/get') result = { goal: null };
+        ws.send(JSON.stringify({ id: message.id, result }));
+      });
+    });
+    for (const name of ['src', 'public', 'editor-owner'])
+      fs.cpSync(name, path.join(root, name), { recursive: true });
+    fs.copyFileSync('package.json', path.join(root, 'package.json'));
+    fs.symlinkSync(path.resolve('node_modules'), path.join(root, 'node_modules'), 'junction');
+    const runtime = path.join(root, 'runtime');
+    fs.mkdirSync(runtime);
+    for (const folder of ['fake-appdata', 'fake-codex', 'fake-local'])
+      fs.mkdirSync(path.join(root, folder));
+    const listener = net.createServer();
+    listener.listen(0, '127.0.0.1');
+    await once(listener, 'listening');
+    const port = listener.address().port;
+    await new Promise((resolve) => listener.close(resolve));
+    const token = crypto.randomBytes(32).toString('base64url');
+    for (const name of ['access-token', 'backend-token'])
+      fs.writeFileSync(path.join(runtime, name), token);
+    const config = {
+      codexPath: process.execPath,
+      workspaces: [root],
+      webHost: '127.0.0.1',
+      webPort: port,
+      backendHost: '127.0.0.1',
+      backendPort: backend.address().port,
+      automaticBackups: false
+    };
+    fs.writeFileSync(path.join(runtime, 'config.json'), JSON.stringify(config));
+    // An alive synthetic owner prevents recovery from spawning a replacement.
+    // It is never stopped by this fixture; only the child handle below is killed.
+    fs.writeFileSync(
+      path.join(runtime, 'backend.json'),
+      JSON.stringify({
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+        url: `ws://127.0.0.1:${config.backendPort}`
+      })
+    );
+    child = spawn(process.execPath, ['src/server.mjs'], {
+      cwd: root,
+      env: {
+        ...process.env,
+        CODEX_BRIDGE_DATA_DIR: runtime,
+        BRIDGE_RUNTIME_DIR: runtime,
+        APPDATA: path.join(root, 'fake-appdata'),
+        LOCALAPPDATA: path.join(root, 'fake-local'),
+        CODEX_HOME: path.join(root, 'fake-codex')
+      },
+      windowsHide: true,
+      stdio: ['ignore', 'ignore', 'pipe']
+    });
+    let errorBytes = 0;
+    child.stderr.on('data', (bytes) => {
+      errorBytes += bytes.length;
+    });
+    const base = `http://127.0.0.1:${port}`,
+      headers = {
+        Authorization: 'Bearer ' + token,
+        Origin: base,
+        'Content-Type': 'application/json'
+      };
+    const request = (route, body, proof) =>
+      fetch(base + route, {
+        headers: {
+          ...headers,
+          ...(proof ? { 'X-Bridge-Device-Proof': JSON.stringify(proof) } : {})
+        },
+        signal: AbortSignal.timeout(5000),
+        ...(body ? { method: 'POST', body: JSON.stringify(body) } : {})
+      });
+    const status = () => localDeviceRead(runtime, '/api/status');
+    await until(status, (value) => value.backendReady === true);
+    const file = path.join(runtime, 'composer-intents.cbe');
+    const delivery = {
+      requestId: crypto.randomUUID(),
+      text: canary,
+      mode: 'queue',
+      attachments: []
+    };
+    const preparation = { requestId: crypto.randomUUID(), delivery };
+    await t.test(
+      'unsigned and unapproved preparation and acknowledgement persist no composer state',
+      async () => {
+        for (const [route, body] of [
+          [baseRoute, preparation],
+          [baseRoute + '/ack', { requestId: crypto.randomUUID(), intentId: delivery.requestId }]
+        ])
+          assert.equal((await request(route, body)).status, 403);
+        const challenge = await (await request('/api/devices/challenge')).json();
+        const pair = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+        const { kty, crv, x, y } = pair.publicKey.export({ format: 'jwk' });
+        const fields = {
+          publicJwk: { kty, crv, x, y },
+          name: 'Synthetic pending browser',
+          fingerprint: {}
+        };
+        const signature = crypto
+          .sign(
+            'sha256',
+            Buffer.from(canonicalDevicePayload({ ...challenge.payload, ...fields })),
+            { key: pair.privateKey, dsaEncoding: 'ieee-p1363' }
+          )
+          .toString('hex');
+        const enrolled = await (
+          await request('/api/devices/enroll', {
+            challengeId: challenge.challengeId,
+            ...fields,
+            signature
+          })
+        ).json();
+        assert.equal(enrolled.status, 'pending');
+        const proof = { deviceId: enrolled.id, nonce: 'a'.repeat(64), signature: 'b'.repeat(128) };
+        for (const [route, body] of [
+          [baseRoute, preparation],
+          [baseRoute + '/ack', { requestId: crypto.randomUUID(), intentId: delivery.requestId }]
+        ]) {
+          const result = await request(route, body, proof);
+          assert.equal(result.status, 403);
+        }
+        assert.equal(fs.existsSync(file), false);
+        assert.equal(
+          calls.filter((call) =>
+            ['turn/start', 'turn/steer', 'thread/queue/add'].includes(call.method)
+          ).length,
+          0
+        );
+      }
+    );
+    await t.test(
+      'approved prepare and passive list work while the backend is disconnected',
+      async () => {
+        online = false;
+        for (const ws of backend.clients) ws.terminate();
+        await until(status, (value) => value.backendReady === false);
+        const saved = await localDeviceRequest(runtime, baseRoute, preparation);
+        assert.equal(saved.body.requestId, delivery.requestId);
+        const listed = await localDeviceRead(runtime, baseRoute);
+        assert.equal(listed.intents[0].body.text, canary);
+        const bytes = fs.readFileSync(file);
+        assert.ok(isProtected(bytes));
+        assert.equal(bytes.includes(Buffer.from(canary)), false);
+        const cipher = loadStorageCipher(runtime);
+        assert.equal(
+          JSON.parse(readProtectedFile(file, cipher)).records[0].intentId,
+          delivery.requestId
+        );
+        await assert.rejects(
+          localDeviceRequest(runtime, baseRoute + '/ack', {
+            requestId: crypto.randomUUID(),
+            intentId: delivery.requestId
+          }),
+          (error) => error.status === 409
+        );
+      }
+    );
+    online = true;
+    await until(status, (value) => value.backendReady === true, 45000);
+    await t.test(
+      'another signed mutation cannot consume a protected delivery identity',
+      async () => {
+        const reserved = {
+          requestId: crypto.randomUUID(),
+          text: 'Synthetic separately reserved message',
+          mode: 'queue',
+          attachments: []
+        };
+        await localDeviceRequest(runtime, baseRoute, {
+          requestId: crypto.randomUUID(),
+          delivery: reserved
+        });
+        const before = calls.length;
+        await assert.rejects(
+          localDeviceRequest(runtime, `/api/threads/${thread}/stop`, {
+            requestId: reserved.requestId,
+            turnId: 'synthetic-active-turn'
+          }),
+          (error) => error.status === 409
+        );
+        assert.equal(
+          calls.length,
+          before,
+          'reserved identity must be refused before backend Stop reads or writes'
+        );
+        assert.equal(
+          readReceiptFile(path.join(runtime, 'receipts.jsonl'), {
+            cipher: loadStorageCipher(runtime)
+          }).entries.has(reserved.requestId),
+          false
+        );
+        const accepted = await localDeviceRequest(runtime, `/api/threads/${thread}/send`, reserved);
+        assert.equal(accepted.status, 'queued');
+      }
+    );
+    await t.test(
+      'matching signed sends deduplicate and only authoritative completion permits ACK',
+      async () => {
+        const send = `/api/threads/${thread}/send`;
+        await assert.rejects(
+          localDeviceRequest(runtime, send, { ...delivery, text: canary + '-changed' }),
+          (error) => error.status === 409
+        );
+        const first = await localDeviceRequest(runtime, send, delivery),
+          second = await localDeviceRequest(runtime, send, delivery);
+        assert.deepEqual(second, first);
+        assert.equal(
+          calls.filter(
+            (call) =>
+              call.method === 'thread/queue/add' &&
+              call.params.clientUserMessageId === delivery.requestId
+          ).length,
+          1
+        );
+        await assert.rejects(
+          localDeviceRequest(runtime, baseRoute + '/ack', {
+            requestId: crypto.randomUUID(),
+            intentId: delivery.requestId,
+            receipt: { state: 'complete' }
+          }),
+          (error) => error.status === 400
+        );
+        assert.ok(
+          (await localDeviceRead(runtime, baseRoute)).intents.some(
+            (row) => row.intentId === delivery.requestId
+          )
+        );
+        await localDeviceRequest(runtime, baseRoute + '/ack', {
+          requestId: crypto.randomUUID(),
+          intentId: delivery.requestId
+        });
+        assert.ok(
+          !(await localDeviceRead(runtime, baseRoute)).intents.some(
+            (row) => row.intentId === delivery.requestId
+          )
+        );
+      }
+    );
+    t.diagnostic('Synthetic server stderr bytes (no content): ' + errorBytes);
+  }
+);

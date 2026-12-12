@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Recover unconfirmed phone messages after a page reload, retaining the original Queue/Steer target and photos. Save preparation before sending and require an explicit retry or delivery confirmation.
+- Include protected pending messages in backup, restore, image retention and reader compatibility checks. Refuse replacement-key creation when an existing intent artifact has been damaged.
+- Keep newly opened review findings and controls available when a delayed close event belongs to the preceding dialog.
+
 - Verify target receipt compatibility before activation, rollback and recovery, including a stable check under reversible writer suspension. Preserve the running candidate and current data when older code cannot read its receipts; retire only the exact requested web payload.
 - Preserve background-service enablement and user Stop through writer suspension. Retired schedule timers and deferred supervisor status cannot write through the hold.
 

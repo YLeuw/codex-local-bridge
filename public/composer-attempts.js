@@ -1,6 +1,6 @@
 // @ts-check
-/** @typedef {'start'|'queue'|'steer'} ComposerMode */
-/** @typedef {'pending'|'unknown'} ComposerPhase */
+/** @typedef {'auto'|'start'|'queue'|'steer'} ComposerMode */
+/** @typedef {'pending'|'unknown'|'complete'} ComposerPhase */
 /**
  * @typedef {Readonly<{
  *   session?: object|null,
@@ -45,7 +45,7 @@ function freeze(value) {
 const intentKey = (threadId, text, attachments, mode) =>
   JSON.stringify([threadId, mode === 'steer' ? 'steer' : 'send', text, attachments]);
 
-// RAM-only identities survive navigation/reconnect, never a browser reload.
+// RAM owns the view; authenticated server intents recover it after a reload.
 // The captured owner can contain a live draft session: do not freeze that graph.
 export class ComposerAttempts {
   /** @type {Map<string,ComposerAttempt>} */
@@ -58,6 +58,9 @@ export class ComposerAttempts {
   #keys = new WeakMap();
   /** @type {WeakSet<ComposerAttempt>} */
   #retried = new WeakSet();
+  // IDs only: a late snapshot must not recreate a locally confirmed message.
+  /** @type {Set<string>} */
+  #settled = new Set();
   /** @param {()=>string} requestId */
   constructor(requestId) {
     this.requestId = requestId;
@@ -105,10 +108,38 @@ export class ComposerAttempts {
     this.#pending.set(threadId, attempt);
     return attempt;
   }
+  /**
+   * @param {{threadId:string,body:ComposerBody,receipt:{state:string}}} saved
+   * @param {()=>ComposerCapture} capture
+   * @returns {ComposerAttempt|null}
+   */
+  recover({ threadId, body, receipt }, capture) {
+    if (this.#settled.has(body.requestId)) return null;
+    const previous = this.#requests.get(body.requestId);
+    if (previous) return previous;
+    const attempt = {
+      threadId,
+      path: '/api/threads/' + encodeURIComponent(threadId) + '/send',
+      body: freeze(structuredClone(body)),
+      capture: capture(),
+      /** @type {ComposerPhase} */
+      status: receipt.state === 'complete' ? 'complete' : 'unknown'
+    };
+    for (const field of ['threadId', 'path', 'body', 'capture'])
+      Object.defineProperty(attempt, field, { writable: false, configurable: false });
+    Object.seal(attempt);
+    const key = intentKey(threadId, body.text, body.attachments, body.mode);
+    this.#keys.set(attempt, key);
+    this.#intents.set(key, attempt);
+    this.#requests.set(body.requestId, attempt);
+    this.#retried.add(attempt);
+    return attempt;
+  }
   /** @param {string} requestId @returns {ComposerAttempt|null} */
   retry(requestId) {
     const attempt = this.#requests.get(requestId);
-    if (!attempt || this.#pending.has(attempt.threadId)) return null;
+    if (!attempt || attempt.status === 'complete' || this.#pending.has(attempt.threadId))
+      return null;
     this.#retried.add(attempt);
     attempt.status = 'pending';
     this.#pending.set(attempt.threadId, attempt);
@@ -133,6 +164,7 @@ export class ComposerAttempts {
   /** @param {ComposerAttempt} attempt */
   success(attempt) {
     if (this.#requests.get(attempt.body.requestId) !== attempt) return;
+    this.#settled.add(attempt.body.requestId);
     this.#requests.delete(attempt.body.requestId);
     const key = this.#keys.get(attempt);
     if (key !== undefined && this.#intents.get(key) === attempt) this.#intents.delete(key);

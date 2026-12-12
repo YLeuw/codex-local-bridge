@@ -114,6 +114,7 @@ try {
         return;
       }
       const frame = await channel.open(raw);
+      if (typeof frame.path === 'string' && frame.path.endsWith('/composer-attempts') && !frame.body) return send({id:frame.id,result:{intents:[]}});
       if (frame.subscribe !== undefined) {
         off?.();
         off = null;

@@ -6,6 +6,7 @@ import { canonical, ScheduleStore } from './schedule-integrity.mjs';
 import { readReceiptFile } from './receipt-store.mjs';
 import { logMagic, readProtectedLog } from './protected-logging.mjs';
 import { verifyDeviceAudit } from './device-attribution.mjs';
+import { readComposerIntents } from './composer-intents.mjs';
 import {
   loadStorageCipher,
   isProtected,
@@ -32,7 +33,8 @@ const stateFiles = new Set([
   'local-action-device.json',
   'supervisors.json',
   'phone-access.cbe',
-  'upload-lifecycle.cbe'
+  'upload-lifecycle.cbe',
+  'composer-intents.cbe'
 ]);
 const protectedWorkRecord = (name) =>
   /^(?:supervisor-request|upload-guard)-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.cbe$/.test(
@@ -126,8 +128,16 @@ export async function createStateBackup(
     if (error.code !== 'ENOENT') throw error;
   }
   const files = await inventory(runtime);
-  if (files.some((name) => name.startsWith('drafts/') || protectedWorkRecord(name)) && !cipher)
+  if (
+    files.some(
+      (name) =>
+        name === 'composer-intents.cbe' || name.startsWith('drafts/') || protectedWorkRecord(name)
+    ) &&
+    !cipher
+  )
     throw Error('Prompt backups require protected storage access.');
+  if (files.includes('composer-intents.cbe'))
+    readComposerIntents(path.join(runtime, 'composer-intents.cbe'), { cipher });
   for (const name of files.filter(protectedWorkRecord))
     readProtectedFile(path.join(runtime, name), cipher);
   for (const required of [
@@ -347,7 +357,10 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
     throw Error('Backup inventory does not match its signed manifest.');
   if (
     manifest.files.some(
-      (entry) => entry.name.startsWith('drafts/') || protectedWorkRecord(entry.name)
+      (entry) =>
+        entry.name === 'composer-intents.cbe' ||
+        entry.name.startsWith('drafts/') ||
+        protectedWorkRecord(entry.name)
     ) &&
     !manifest.protection
   )
@@ -373,6 +386,8 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
   readReceiptFile(path.join(backup, 'receipts.jsonl'), {
     cipher: manifest.protection ? cipher : undefined
   });
+  if (manifest.files.some((entry) => entry.name === 'composer-intents.cbe'))
+    readComposerIntents(path.join(backup, 'composer-intents.cbe'), { cipher });
   const schedules = new ScheduleStore(
     path.join(backup, 'schedules.json'),
     path.join(backup, 'schedule-signing-key.pem'),

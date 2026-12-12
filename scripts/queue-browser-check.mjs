@@ -11,7 +11,7 @@ const browser=process.argv.includes('--webkit')?await webkit.launch():await chro
 try{
   const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,serviceWorkers:'block'});
   const page=await context.newPage(),errors=[],actions=[],requests=[],loadingFrames=[];let send,sockets=0,revision=0,holdLoading=true;
-  const uploads=[],sent=[],savedDrafts=[];let rejectUpload=false,holdUpload=false,releaseUpload;
+  const uploads=[],sent=[],savedDrafts=[],intents=new Map();let rejectUpload=false,holdUpload=false,releaseUpload;
   page.on('pageerror',error=>errors.push(error.message));
   const thread={id:'fixture',name:'Native queue fixture',cwd:'fixture'},nativeRevision='a'.repeat(64);
   let rows=[{id:'editor-one',clientUserMessageId:'one',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Caption with photo'},{type:'image',url:'/api/threads/fixture/media/photo'}]},{id:'editor-two',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Second'}]},{id:'external',input:[{type:'text',text:'Bridge message'},{type:'image',url:'/api/threads/fixture/media/photo'}]}];
@@ -34,6 +34,15 @@ try{
       const frame=await channel.open(raw);
       if(holdLoading&&(frame.subscribe||frame.path==='/api/threads/fixture')){loadingFrames.push(frame);return;}
       if(frame.subscribe!==undefined){if(frame.subscribe)await push();return send({id:frame.id,result:{threadId:frame.subscribe}});}
+      if(frame.path==='/api/threads/fixture/composer-attempts/ack'){
+        const entry=intents.get(frame.body.intentId);assert.ok(entry&&entry.receipt.state==='complete');intents.delete(entry.intentId);
+        return send({id:frame.id,result:{status:'acknowledged'}});
+      }
+      if(frame.path==='/api/threads/fixture/composer-attempts'){
+        if(!frame.body)return send({id:frame.id,result:{intents:[...intents.values()]}});
+        const body=structuredClone(frame.body.delivery),entry={intentId:body.requestId,threadId:'fixture',body,receipt:{state:'prepared'}};
+        intents.set(entry.intentId,entry);return send({id:frame.id,result:entry});
+      }
       if(frame.path==='/api/uploads'){
         assert.ok(frame.binary instanceof Uint8Array);assert.ok(frame.binary.length>24);assert.equal(frame.body.mime,'image/png');
         uploads.push(frame.binary);
@@ -46,9 +55,11 @@ try{
         return send({id:frame.id,result:{draft:savedDrafts.length?{...savedDrafts.at(-1),revision:'saved',nativeSync:'unavailable'}:null}});
       }
       if(frame.path==='/api/threads/fixture/send'){
+        const entry=intents.get(frame.body.requestId);assert.ok(entry);assert.deepEqual(entry.body,frame.body);
         sent.push(frame.body);
         rows=[...rows,{id:'editor-'+frame.body.requestId,clientUserMessageId:frame.body.requestId,source:'editor',input:[{type:'text',text:frame.body.text}]}];
-        await push();return send({id:frame.id,result:{status:'queued',queuedId:frame.body.requestId,source:'native'}});
+        const result={status:'queued',queuedId:frame.body.requestId,source:'native'};entry.receipt={state:'complete',result};
+        await push();return send({id:frame.id,result});
       }
       if(frame.path==='/api/threads/fixture/queue'&&frame.body){actions.push(frame.body);return send({id:frame.id,result:{status:frame.body.action}});}
       if(frame.path.startsWith('/api/threads/fixture'))return send({id:frame.id,result:detail()});

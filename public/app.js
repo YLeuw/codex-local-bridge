@@ -47,6 +47,7 @@ let scheduleJobs = [], allScheduleJobs = [];
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const id = () => crypto.randomUUID ? crypto.randomUUID() : 'web_' + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 const composerAttempts=new ComposerAttempts(id);
+const preparedComposerAttempts=new WeakMap(),composerRecoveries=new Map(),composerRecoveryErrors=new Set(),composerRecoveryAgain=new Set();
 let dismissals=new RequestDismissals();
 const homeAttention=new HomeAttention($('home-attention'),{dismissals,open:openThread,changed:()=>{homeAttention.render(!state.threadId);renderApprovals();renderHeader();}});
 const pendingRequests = new PendingRequestsView($('approvals'), {
@@ -333,10 +334,10 @@ function renderHeader() {
   $('native-review').hidden = !review;
   renderSessionControls(d);
   modelControls.render(d);
-  const composerBusy=busy||Boolean(composerAttempts.pendingFor(state.threadId));
+  const composerBusy=busy||Boolean(composerAttempts.pendingFor(state.threadId))||composerRecoveries.has(state.threadId)||composerRecoveryErrors.has(state.threadId);
   const stoppingHere=Boolean(stopping&&stopping.threadId===state.threadId&&stopping.turnId===(d?.activeTurn?.id||null));
   renderComposer(d,composerBusy,stoppingHere,(text,mode)=>composerAttempts.find(state.threadId,text,attachments.ids(),mode));
-  renderComposerAttempts(state.threadId,composerAttempts.forThread(state.threadId),retryComposerMessage,composerBusy||Boolean(review));
+  renderComposerAttempts(state.threadId,composerAttempts.forThread(state.threadId),retryComposerMessage,composerBusy||Boolean(review),confirmComposerMessage,{error:composerRecoveryErrors.has(state.threadId),retry:()=>recoverComposerMessages(state.threadId,composerDrafts.current)});
   if (!d) { $('stop').hidden = true; $('resume-goal').hidden = true; $('native-draft').hidden = true; return; }
   $('chat-title').textContent = d.thread.name || d.thread.preview || 'Local chat';
   $('workspace-label').textContent = d.thread.cwd;
@@ -393,7 +394,7 @@ function applyDetail(data, earlier = false) {
   live.orderSaved();
   if (!earlier && (data.revision || 0) >= live.turnRevision) state.detail = data;
   else if (!state.detail) state.detail = data;
-  if(firstView){composerDrafts.open(state.threadId);supervisorUI.open();}
+  if(firstView){const draft=composerDrafts.open(state.threadId);recoverComposerMessages(state.threadId,composerDrafts.current,draft);supervisorUI.open();}
   $('older').hidden = !state.historyCursor&&!olderBacklog.length;
   renderHeader(); if (!data.partialItems || entries.length) renderMessages(earlier); if (firstView) $('messages').scrollTop = $('messages').scrollHeight; renderApprovals(); queuedMessages.render({...state.detail,items:[...items.values()]});
 }
@@ -485,8 +486,9 @@ $('older').onclick = () => loadHistory().catch(e => notice(e.message, true));
 $('more-chats').onclick = () => refreshThreads(true).catch(e => notice(e.message, true));
 $('search').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => refreshThreads().catch(e => notice(e.message, true)), 350); };
 $('composer').addEventListener('submit', async e => {
-  e.preventDefault(); if (busy || !state.threadId || !state.detail || composerAttempts.pendingFor(state.threadId) || $('composer').dataset.uploading==='true') return;
+  e.preventDefault(); if (busy || !state.threadId || !state.detail || composerAttempts.pendingFor(state.threadId) || composerRecoveries.has(state.threadId) || composerRecoveryErrors.has(state.threadId) || $('composer').dataset.uploading==='true') return;
   const action=e.submitter?.value || $('queue').value;
+  if(action.startsWith('confirm:')){await confirmComposerMessage(action.slice(8));return;}
   if(action.startsWith('retry:')){await retryComposerMessage(action.slice(6));return;}
   const text = action==='resume' ? 'Continue.' : $('message').value; if (!text.trim() && !attachments.ids().length) return;
   const deliveryThread=state.threadId;
@@ -504,17 +506,58 @@ async function retryComposerMessage(requestId){
   const attempt=composerAttempts.retry(requestId);
   if(attempt)await deliverComposerMessage(attempt);
 }
+function composerIntentPath(threadId){return '/api/threads/'+encodeURIComponent(threadId)+'/composer-attempts';}
+function captureRecoveredComposer(threadId,body,session){
+  const matches=state.threadId===threadId&&composerDrafts.current===session&&$('message').value===body.text&&JSON.stringify(attachments.ids())===JSON.stringify(body.attachments);
+  return Object.freeze({session:matches?session:null,version:matches?session?.changeVersion:undefined,text:body.text,attachments:Object.freeze(body.attachments.slice())});
+}
+async function recoverComposerMessages(threadId,session,draftReady=Promise.resolve()){
+  if(!threadId)return;
+  if(composerRecoveries.has(threadId))return composerRecoveries.get(threadId);
+  const loading=Promise.resolve().then(async()=>{
+    const [saved]=await Promise.all([api(composerIntentPath(threadId)),draftReady]);
+    if(!Array.isArray(saved.intents))throw Error('Saved message checks could not load. Retry the check before sending.');
+    for(const entry of saved.intents){
+      if(entry.threadId!==threadId||!entry.intentId||!entry.body?.requestId||!['prepared','pending','uncertain','complete'].includes(entry.receipt?.state))throw Error('A saved message could not be verified. Its original delivery is kept.');
+      const attempt=composerAttempts.recover(entry,()=>captureRecoveredComposer(threadId,entry.body,session));
+      if(!attempt)continue;
+      preparedComposerAttempts.set(attempt,{intentId:entry.intentId});
+    }
+    composerRecoveryErrors.delete(threadId);
+  }).catch(error=>{composerRecoveryErrors.add(threadId);if(state.threadId===threadId)notice(error.message,true);})
+    .finally(()=>{if(composerRecoveries.get(threadId)===loading)composerRecoveries.delete(threadId);renderHeader();if(composerRecoveryAgain.delete(threadId)&&state.threadId===threadId)recoverComposerMessages(threadId,composerDrafts.current);});
+  composerRecoveries.set(threadId,loading);renderHeader();return loading;
+}
+async function confirmComposerMessage(requestId){
+  const attempt=composerAttempts.forThread(state.threadId).find(value=>value.body.requestId===requestId&&value.status==='complete');
+  if(!attempt)return;
+  try{
+    await api(composerIntentPath(attempt.threadId)+'/ack',{requestId:id(),intentId:preparedComposerAttempts.get(attempt).intentId});
+    composerAttempts.success(attempt);clearDeliveredComposer(attempt);notice('Original message delivery confirmed.');
+  }catch(error){notice(error.message,true);}finally{renderHeader();}
+}
+function clearDeliveredComposer({threadId,body,capture}){
+  if(state.threadId===threadId&&composerDrafts.current===capture.session && composerDrafts.current?.changeVersion===capture.version && $('message').value===capture.text && JSON.stringify(attachments.ids())===JSON.stringify(capture.attachments)){
+    attachments.clear(body.attachments || []);$('message').value='';composerDrafts.touch();
+  }
+}
 async function deliverComposerMessage(attempt){
   const {threadId:deliveryThread,body,capture}=attempt,{text,mode,requestId}=body;
   renderHeader();
   try {
-    const result = await api(attempt.path,body);
-    composerAttempts.success(attempt);
-    if(state.threadId!==deliveryThread){notice(result.status==='queued'?'Queued in the previous chat.':'Instruction delivered to the previous chat.');return;}
-    if(result.status==='queued'&&!composerAttempts.wasRetried(attempt))queuedMessages.accept({id:result.queuedId,input:[{type:'text',text}],clientUserMessageId:requestId,...(result.source==='native'?{source:'editor'}:{})});
-    if(composerDrafts.current===capture.session && composerDrafts.current?.changeVersion===capture.version && $('message').value===capture.text && JSON.stringify(attachments.ids())===JSON.stringify(capture.attachments)){
-      attachments.clear(body.attachments || []);$('message').value='';composerDrafts.touch();
+    let prepared=preparedComposerAttempts.get(attempt),cached=false,result;
+    if(!prepared){
+      const saved=await api(composerIntentPath(deliveryThread),{requestId:id(),delivery:body});
+      if(saved.threadId!==deliveryThread||!saved.intentId||saved.body?.requestId!==requestId||!['prepared','pending','uncertain','complete'].includes(saved.receipt?.state))throw Error('The original message could not be saved safely. It has not been resent.');
+      prepared={intentId:saved.intentId};preparedComposerAttempts.set(attempt,prepared);
+      if(saved.receipt.state==='complete'){cached=true;result=saved.receipt.result;}
     }
+    if(!cached)result=await api(attempt.path,body);
+    composerAttempts.success(attempt);
+    api(composerIntentPath(deliveryThread)+'/ack',{requestId:id(),intentId:prepared.intentId}).catch(()=>{});
+    if(state.threadId!==deliveryThread){notice(result.status==='queued'?'Queued in the previous chat.':'Instruction delivered to the previous chat.');return;}
+    if(result.status==='queued'&&!cached&&!composerAttempts.wasRetried(attempt))queuedMessages.accept({id:result.queuedId,input:[{type:'text',text}],clientUserMessageId:requestId,...(result.source==='native'?{source:'editor'}:{})});
+    clearDeliveredComposer(attempt);
     notice(composerAttempts.wasRetried(attempt)?'Original message delivery confirmed.':result.status === 'queued' ? 'Message accepted. It will run when the chat is ready.' : mode === 'steer' ? 'Steer delivered to the running response.' : 'Response started.');
   } catch (e) { composerAttempts.failure(attempt); notice(e.message, true); }
   finally { renderHeader(); }
@@ -735,6 +778,7 @@ function listChanged() {
 function receiveEvent(m) {
   if (state.phoneAccessDisabled) return;
   const p = m.params || {};
+  if(m.method==='bridge/composerAttemptsChanged'){if(p.threadId===state.threadId){if(composerRecoveries.has(p.threadId))composerRecoveryAgain.add(p.threadId);recoverComposerMessages(p.threadId,composerDrafts.current);}return;}
   if(m.method==='bridge/devicesChanged'){
     if(p.deviceId===deviceIdentity.current?.id){deviceIdentity.invalidate();deviceIdentity.ensure().catch(error=>notice(error.message,true));}
     if($('devices-dialog').open)deviceViews.refresh().catch(()=>{});

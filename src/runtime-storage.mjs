@@ -17,7 +17,8 @@ const stateNames = new Set([
   'device-audit.jsonl',
   'supervisors.json',
   'drafts.json',
-  'upload-lifecycle.cbe'
+  'upload-lifecycle.cbe',
+  'composer-intents.cbe'
 ]);
 
 // Metadata only, bounded traversal; reports never contain private paths or names.

@@ -39,7 +39,9 @@ try {
         mutations = [],
         releases = [],
         errors = [],
-        savedDrafts = new Map();
+        savedDrafts = new Map(),
+        protectedIntents = new Map(),
+        deliveryFrames = new Map();
       const origin = 'http://127.0.0.1:38919',
         threads = [
           { id: 'a', name: 'Synthetic chat A', cwd: 'fixture' },
@@ -134,7 +136,14 @@ try {
       });
       await page.routeWebSocket('**/api/live', (socket) => {
         const channel = new SecureChannel('server');
-        send = async (frame) => socket.send(Buffer.from(await channel.seal(frame)));
+        send = async (frame) => {
+          const entry = deliveryFrames.get(frame.id);
+          if (entry)
+            entry.receipt = frame.result
+              ? { state: 'complete', result: structuredClone(frame.result) }
+              : { state: 'uncertain' };
+          return socket.send(Buffer.from(await channel.seal(frame)));
+        };
         socket.onMessage(async (raw) => {
           if (!channel.ready) {
             socket.send(Buffer.from(await channel.handshake(raw)));
@@ -146,7 +155,48 @@ try {
             if (selected) await push();
             return send({ id: frame.id, result: { threadId: selected } });
           }
+          const intentRoute = /^\/api\/threads\/([ab])\/composer-attempts(\/ack)?$/.exec(
+            frame.path || ''
+          );
+          if (intentRoute) {
+            const threadId = intentRoute[1];
+            if (intentRoute[2]) {
+              const entry = protectedIntents.get(frame.body.intentId);
+              assert.ok(
+                entry && entry.threadId === threadId && entry.receipt.state === 'complete',
+                'Only matching terminal delivery may be acknowledged'
+              );
+              protectedIntents.delete(entry.intentId);
+              return send({ id: frame.id, result: { status: 'acknowledged' } });
+            }
+            if (frame.body) {
+              const body = structuredClone(frame.body.delivery);
+              let entry = protectedIntents.get(body.requestId);
+              if (entry) assert.deepEqual(entry.body, body);
+              else {
+                entry = {
+                  intentId: body.requestId,
+                  threadId,
+                  body,
+                  receipt: { state: 'prepared' }
+                };
+                protectedIntents.set(entry.intentId, entry);
+              }
+              return send({ id: frame.id, result: entry });
+            }
+            return send({
+              id: frame.id,
+              result: {
+                intents: [...protectedIntents.values()].filter((x) => x.threadId === threadId)
+              }
+            });
+          }
           if (/^\/api\/threads\/[ab]\/send$/.test(frame.path)) {
+            const entry = protectedIntents.get(frame.body.requestId);
+            assert.ok(entry, 'Dispatch requires an acknowledged protected prepare');
+            assert.deepEqual(entry.body, frame.body);
+            entry.receipt = { state: 'pending' };
+            deliveryFrames.set(frame.id, entry);
             mutations.push({ path: frame.path, body: structuredClone(frame.body) });
             mutationWaiters.get(mutations.length)?.();
             if (mutations.length === 1) {
@@ -277,6 +327,9 @@ try {
         await page.locator('#back').click();
         await page.locator('#threads button[data-id="b"]').click();
         await page.locator('#message').fill('Independent B instruction');
+        // Opening B now includes an authenticated protected-intent read. Wait
+        // for its real readiness before asserting independent submission.
+        await page.waitForFunction(() => !document.getElementById('queue').disabled);
         assert.equal(
           await page.locator('#queue').isEnabled(),
           true,
