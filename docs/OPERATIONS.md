@@ -42,6 +42,22 @@ Use your configured port if it differs. A healthy response includes `ok: true`, 
 
 The background supervisor maintains a local health stream, attempts web recovery, and checks its private Serve route. Its singleton endpoint is local on the configured supervisor port (4864 by default). A separate PowerShell guardian runs `scripts/Start-Background.ps1`, restarts the supervisor after it exits, and requests that Windows stay awake, including on battery.
 
+### Authenticated localhost lifecycle controls
+
+From a local operator client, read the running server's authenticated `GET /api/local-install/health` or `GET /api/local-install/drain/status` and require `writerBarrierVersion: 1` before relying on reversible writer control. Compare `installationMode` (`standalone` or `managed`) and the advisory `rootFingerprint` with the intended running context. Before any process action, independently verify the owned PID, start time, executable and installation paths; metadata alone is not authentication. Null `installationId` and `payloadId` are expected in standalone mode.
+
+Standalone source and legacy launches use their existing backend credential; managed launches use their separate host token. Browser access credentials do not authorize lifecycle control. Read the correct credential privately into the local client's memory and send it only in the bearer authorization header. Keep it out of browser tools, URLs/query strings, pasted shell commands/history, logs and reports.
+
+Standalone local controls are unavailable (404) if the backend credential equals the browser credential. Managed local controls are unavailable if the host token equals either credential. This refusal does not change phone access or rotate credentials.
+
+Connect directly to the configured web port using a literal local address (`127.0.0.1`, `[::1]` or `localhost`). The socket must be loopback, with no browser `Origin`, `Forwarded` or `X-Forwarded-*` headers. The phone URL, Tailscale Serve and other proxies are not the route for these controls.
+
+Use `POST /api/local-install/drain/acquire` with a JSON `barrierId` containing an opaque UUID saved before the first request. Retain it across retries, uncertain replies and the matching `POST /api/local-install/drain/release`. Reconcile uncertainty through status rather than inventing a replacement ID, including when a release reply is lost.
+
+A matching `held` result confirms that admitted Bridge-owned delivery writers drained and new delivery and prompt mutations are suspended. Native Codex work and observations can continue; held/drained does not mean native work stopped. Once acquisition has suspended writers, a drain failure or timeout does not release them automatically; release the original barrier explicitly. Release preserves prior pauses and deliberate Stop. See the [installation lifecycle](INSTALLATION-LIFECYCLE.md) for separate update and shutdown gates.
+
+These controls require updated web-server code to be loaded on the next normal launch. Older installed or still-running versions may lack the endpoint or capability; copying source or updating only the supervisor does not retrofit a running web process. If capability or identity cannot be confirmed, defer barrier-dependent maintenance and retain the running instance. Do not force a fallback or substitute terminal shutdown for a missing barrier. These controls do not solve the first upgrade of a running installation that lacks them.
+
 ## Troubleshooting
 
 | Symptom | Inspect and next step |

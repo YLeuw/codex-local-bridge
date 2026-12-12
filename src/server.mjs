@@ -51,7 +51,7 @@ const config = loadConfig();
 const { accessToken, backendToken } = secrets();
 const managedId=process.env.CODEX_BRIDGE_INSTALLATION_ID,managedRoot=process.env.CODEX_BRIDGE_INSTALLATION_ROOT;
 let hostControlToken=null,lifecycleMaintenance=false;
-if(managedId){
+if(managedId!==undefined||managedRoot!==undefined||process.argv.includes('--installation-id')){
   if(!managedRoot||!/^[a-f0-9-]{36}$/.test(managedId))throw Error('An explicit owned installation identity is required.');
   const record=JSON.parse(fs.readFileSync(path.join(managedRoot,'installation.json'),'utf8'));
   const samePath=(left,right)=>{const a=fs.realpathSync(left),b=fs.realpathSync(right);return process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;};
@@ -457,8 +457,12 @@ export async function doctorSnapshot(){
   return healthDisplay({components,versions:{installed,running:version,node:process.version,ownerRunning:oneVersion(ownerHub.owners.values()),controlsRunning:oneVersion(editorHosts.hosts.values())}});
 }
 export const server = createBridgeServer({config,accessToken,boundary,installationRoot:ROOT,restoreBlocked,refreshPublicConfig,requireBackend,readImage:(...args)=>service.image(...args),dispatch,clients,threadStreams,streamId,nextRevision,
-  localInstallation:managedId?{
-    token:hostControlToken,
+  // The backend credential is already local operator authority in standalone
+  // mode. Never substitute it for a managed host key or alias browser access.
+  localInstallation:(managedId
+    ? hostControlToken!==accessToken&&hostControlToken!==backendToken
+    : backendToken!==accessToken)?{
+    token:managedId?hostControlToken:backendToken,
     health:async()=>localHealth(),
     drainStatus:async()=>localHealth(),
     acquireDrain:async id=>{const held=await writerBarrier.acquire(id);return {...localHealth(),writerBarrier:held};},
@@ -470,7 +474,7 @@ export const server = createBridgeServer({config,accessToken,boundary,installati
       // treating it as a pending-set entry would keep shutdown waiting forever.
       await supervisor?.operation;
       await quiesceWriters({service:()=>service,scheduler,automaticMaintenance,journal,background:()=>[...nativeFallback.pending.values(),...browserMutations,...pendingPromptWrites]});
-      return {ok:true,pid:process.pid,role:'web',installationId:managedId,payloadId:path.basename(ROOT),quiesced:true};
+      return {...localHealth(),quiesced:true};
     },
     onQuiesced:shutdownBridge
   }:undefined
@@ -479,7 +483,25 @@ export const server = createBridgeServer({config,accessToken,boundary,installati
 const ownerHub=new OwnerHub(server,backendToken,{statusFile:restoreBlocked?undefined:path.join(RUNTIME,'native-owners.json'),cipher:storageCipher});
 ownerHub.on('routeChanged',()=>{scheduler?.arm();attention.invalidate();});
 const editorHosts=new EditorHostHub(server,backendToken,{allowedQueueFiles:editorQueueFiles,serverQueues:config.nativeServerQueue===true,protectedUploads:true,readUpload:id=>readUploadedImage(id,{cipher:storageCipher,allowRemote:false})});
-function localHealth(){return {ok:true,pid:process.pid,role:'web',installationId:managedId,payloadId:path.basename(ROOT),version,backendReady:Boolean(rpc?.ready),nativeConnected:ownerHub.routes.size>0,quiescing:lifecycleMaintenance,restoreReviewRequired:restoreBlocked,writerBarrierVersion:1,writerBarrier:writerBarrier.status()};}
+function localHealth() {
+  return {
+    ok: true,
+    pid: process.pid,
+    role: 'web',
+    installationMode: managedId ? 'managed' : 'standalone',
+    installationId: managedId ?? null,
+    payloadId: managedId ? path.basename(ROOT) : null,
+    // Same advisory root identity as /healthz; this never grants authority.
+    rootFingerprint: crypto.createHash('sha256').update(ROOT.toLowerCase()).digest('hex').slice(0,16),
+    version,
+    backendReady: Boolean(rpc?.ready),
+    nativeConnected: ownerHub.routes.size > 0,
+    quiescing: lifecycleMaintenance,
+    restoreReviewRequired: restoreBlocked,
+    writerBarrierVersion: 1,
+    writerBarrier: writerBarrier.status()
+  };
+}
 editorHosts.on('serverQueueObserved',id=>threadStreams.queueChanged(id));
 if(config.nativeServerQueue===true)editorHosts.restoreServerQueues(journal.entries.values());
 ownerHub.on('routeChanged',id=>{if(config.nativeServerQueue===true&&editorHosts.requestedServerQueues.has(id))editorHosts.observeServerQueue(id).catch(()=>{});});
