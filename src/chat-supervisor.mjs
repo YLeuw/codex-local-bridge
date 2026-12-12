@@ -226,7 +226,7 @@ export class BridgeSupervisor {
     });
   }
   flush() {
-    if (this.dirty) {
+    if (this.dirty && !this.isMaintenance()) {
       this.save();
       this.dirty = false;
     }

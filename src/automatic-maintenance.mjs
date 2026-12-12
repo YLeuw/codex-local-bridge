@@ -14,6 +14,8 @@ export class AutomaticMaintenance {
     this.lastBackupAt = 0;
     this.nextAttemptAt = 0;
     this.closed = false;
+    this.paused = false;
+    this.pauseGeneration = 0;
     this.error = null;
   }
   start() {
@@ -25,6 +27,7 @@ export class AutomaticMaintenance {
   wake() {
     if (
       this.closed ||
+      this.paused ||
       !this.enabled ||
       this.maintenance.restoreBlocked ||
       this.pending ||
@@ -33,8 +36,10 @@ export class AutomaticMaintenance {
       this.now() - this.lastBackupAt < this.intervalMs
     )
       return this.pending;
+    const generation = this.pauseGeneration;
     this.pending = Promise.resolve()
       .then(async () => {
+        if (this.closed || this.paused || generation !== this.pauseGeneration) return;
         const { runtime } = this.maintenance;
         let publicKey;
         try {
@@ -56,6 +61,8 @@ export class AutomaticMaintenance {
           this.lastBackupAt = Math.max(this.lastBackupAt, Date.parse(existing[0].createdAt));
         if (
           this.closed ||
+          this.paused ||
+          generation !== this.pauseGeneration ||
           this.maintenance.busy ||
           this.now() - this.lastBackupAt < this.intervalMs
         )
@@ -82,6 +89,21 @@ export class AutomaticMaintenance {
   }
   stop() {
     this.closed = true;
+    this.pauseGeneration++;
     this.maintenance.journal.off('settled', this.listener);
+  }
+  pause() {
+    const snapshot = {
+      paused: this.paused,
+      enabled: Boolean(this.started && this.enabled && !this.closed)
+    };
+    this.paused = true;
+    this.pauseGeneration++;
+    return snapshot;
+  }
+  resume(snapshot) {
+    this.paused = snapshot.paused;
+    if (snapshot.enabled && this.started && this.enabled && !this.closed && !this.paused)
+      this.wake();
   }
 }

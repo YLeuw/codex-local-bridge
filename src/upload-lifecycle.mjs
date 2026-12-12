@@ -33,6 +33,8 @@ export class UploadLifecycle {
       clearTimer
     });
     this.closed = true;
+    this.paused = false;
+    this.pauseGeneration = 0;
     this.retryAt = 0;
     this.nextAt = null;
     this.error = null;
@@ -186,15 +188,29 @@ export class UploadLifecycle {
   start(onDue) {
     this.onDue = onDue;
     this.closed = false;
+    this.paused = false;
     this.arm();
   }
   stop() {
     this.closed = true;
+    this.pauseGeneration++;
     if (this.timer) this.clearTimer(this.timer);
     this.timer = null;
   }
+  pause() {
+    const snapshot = { paused: this.paused, enabled: !this.closed && Boolean(this.onDue) };
+    this.paused = true;
+    this.pauseGeneration++;
+    if (this.timer) this.clearTimer(this.timer);
+    this.timer = null;
+    return snapshot;
+  }
+  resume(snapshot) {
+    this.paused = snapshot.paused;
+    if (snapshot.enabled && !this.closed && !this.paused) this.arm();
+  }
   arm() {
-    if (this.closed || !this.onDue || this.pending) return;
+    if (this.closed || this.paused || !this.onDue || this.pending) return;
     if (this.timer) this.clearTimer(this.timer);
     this.timer = null;
     const dates = Object.entries(this.load().records)
@@ -205,11 +221,16 @@ export class UploadLifecycle {
       return;
     }
     this.nextAt = Math.max(this.now(), Math.min(...dates), this.retryAt);
+    const generation = this.pauseGeneration;
     this.timer = this.setTimer(
       () => {
+        if (this.closed || this.paused || generation !== this.pauseGeneration) return;
         this.timer = null;
         this.pending = Promise.resolve()
-          .then(() => this.onDue())
+          .then(() => {
+            if (this.closed || this.paused || generation !== this.pauseGeneration) return;
+            return this.onDue();
+          })
           .then(() => {
             this.retryAt = 0;
             this.error = null;

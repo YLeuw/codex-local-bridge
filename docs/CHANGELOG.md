@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Verify target receipt compatibility before activation, rollback and recovery, including a stable check under reversible writer suspension. Preserve the running candidate and current data when older code cannot read its receipts; retire only the exact requested web payload.
+- Preserve background-service enablement and user Stop through writer suspension. Retired schedule timers and deferred supervisor status cannot write through the hold.
+
 - Reject malformed chat links and image identifiers before navigation or private media URL construction.
 
 - Preserve unresolved composer messages independently across chats, including original mode, Steer target and photos. Late replies cannot clear newer drafts, and confirming an old Queue receipt no longer invents a pending queue row.

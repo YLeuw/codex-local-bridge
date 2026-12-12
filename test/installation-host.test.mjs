@@ -40,7 +40,8 @@ test('abandoned maintenance recovery removes only an unchanged lock whose origin
 
 test('a Stop during candidate readiness restores code selection without starting the previous web process',async t=>{
  const {root,base}=await fixture(t),one=await bundle(base,'1.0.0'),two=await bundle(base,'1.0.1'),first=await stagePayload(root,one.directory,one.sha),second=await stagePayload(root,two.directory,two.sha),starts=[];
- const host={async enterMaintenance(){},async start(c){starts.push(c.record.id);},async ready(){return true;},async stop(){},async leaveMaintenance(){},async shouldRemainStopped(){return true;}};await activatePayload(root,first,host);host.ready=async()=>false;
+ let stopped=false;
+ const host={async verifyStoredState(){},async withWriterDrain(callback){return callback();},async enterMaintenance(){},async start(c){starts.push(c.record.id);},async ready(){return true;},async stop(){},async leaveMaintenance(){},async shouldRemainStopped(){return stopped;}};await activatePayload(root,first,host);host.ready=async()=>{stopped=true;return false;};
  await assert.rejects(activatePayload(root,second,host),/readiness was not confirmed/);assert.deepEqual(starts,[first.id,second.id]);assert.deepEqual((await readInstallation(root)).active,first);assert.equal((await readInstallation(root)).transaction,null);
 });
 
