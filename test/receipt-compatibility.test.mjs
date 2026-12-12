@@ -18,7 +18,8 @@ async function fixture(t, { actualRuntime = false, composerReader = false } = {}
     const actual = await fs.realpath(root);
     assert.equal(path.dirname(actual), await fs.realpath(os.tmpdir()));
     assert.ok(path.basename(actual).startsWith('receipt-compatibility-'));
-    await fs.rm(actual, { recursive: true, force: true });
+    // Bound busy-file disposal of this owned fixture without retrying its assertions.
+    await fs.rm(actual, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const payload = path.join(root, 'payload'),
     data = path.join(root, 'data');
