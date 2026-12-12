@@ -13,6 +13,7 @@ import { ScheduleStore } from './schedule-integrity.mjs';
 import { protectStateBackups } from './backup-protection.mjs';
 import { logMagic } from './protected-logging.mjs';
 import { protectDiagnostics } from './diagnostic-storage.mjs';
+import { readComposerIntents } from './composer-intents.mjs';
 
 // Run before accepting connections or starting delivery. Each replacement is
 // independently authenticated and atomic, so interrupted migration is resumable.
@@ -20,6 +21,9 @@ export async function openPromptStorage(
   runtime,
   { cipher = loadStorageCipher(runtime, { create: true }) } = {}
 ) {
+  // Delivery intent is already a protected format. Never migrate, omit or
+  // overwrite unsupported intent knowledge while establishing storage policy.
+  readComposerIntents(path.join(runtime, 'composer-intents.cbe'), { cipher });
   // Authenticate every draft before migration can establish a policy marker.
   for (const file of protectedDraftFiles(runtime)) readProtectedFile(file, cipher);
   const uploadLedger = path.join(runtime, 'upload-lifecycle.cbe');

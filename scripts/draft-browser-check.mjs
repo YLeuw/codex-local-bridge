@@ -44,6 +44,7 @@ try{
     socket.onMessage(async raw=>{
       if(!channel.ready){socket.send(Buffer.from(await channel.handshake(raw)));return;}
       const frame=await channel.open(raw);
+      if (typeof frame.path === 'string' && frame.path.endsWith('/composer-attempts') && !frame.body) return send({id:frame.id,result:{intents:[]}});
       if(frame.subscribe!==undefined){if(frame.subscribe)push();return send({id:frame.id,result:{threadId:frame.subscribe}});}
       if(frame.path==='/api/schedules/audit')return send({id:frame.id,result:auditStore.export()});
       if(frame.path==='/api/usage')return send({id:frame.id,result:{windows:usageAvailable?[{remainingPercent:0,resetsAt:reset}]:[]}});

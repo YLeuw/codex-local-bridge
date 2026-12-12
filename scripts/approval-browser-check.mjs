@@ -43,6 +43,7 @@ try{
     socket.onMessage(async raw=>{
       if(!channel.ready){socket.send(Buffer.from(await channel.handshake(raw)));return;}
       const frame=await channel.open(raw);
+      if (typeof frame.path === 'string' && frame.path.endsWith('/composer-attempts') && !frame.body) return send({id:frame.id,result:{intents:[]}});
       try{
         if(frame.subscribe!==undefined){selected=frame.subscribe;await push();return send({id:frame.id,result:{threadId:selected}});}
         let result;

@@ -41,6 +41,8 @@ import {quiesceWriters} from './lifecycle-quiescence.mjs';
 import {createServerWriterBarrier} from './server-writer-barrier.mjs';
 import {lifecycleState} from './install-files.mjs';
 import {healthDisplay,backendHealth} from './health-report.mjs';
+import {ComposerIntents} from './composer-intents.mjs';
+import {ComposerIntentRoutes} from './composer-intent-routes.mjs';
 
 const config = loadConfig();
 // Validate the existing credential pair before any startup writes or sockets.
@@ -63,6 +65,12 @@ const uploadLifecycle=storageCipher?new UploadLifecycle({runtime:RUNTIME,cipher:
 if(storageCipher)configureUploadStorage(storageCipher,{lifecycle:uploadLifecycle});
 const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const journal = new Journal(path.join(RUNTIME,restoreBlocked?'guarded-receipts-unused':'receipts.jsonl'),{autoCompact:!restoreBlocked,cipher:storageCipher});
+const composerIntents=storageCipher?new ComposerIntents({runtime:RUNTIME,cipher:storageCipher}):null;
+const composerIntentRoutes=composerIntents?new ComposerIntentRoutes({store:composerIntents,journal,validateAndPinMedia:async ids=>{
+  for(const image of ids)await readUploadedImage(image,{cipher:storageCipher,allowRemote:false});
+  uploadLifecycle.pinReferences({attachments:ids});
+}}):null;
+journal.on('settled',({operation})=>{if(operation.startsWith('send:'))publish({method:'bridge/composerAttemptsChanged',params:{threadId:operation.slice(5)}});});
 const clients = new Set();
 const browserMutations=new Set(),pendingPromptWrites=new Set(),browserMutationContext=Symbol('browserMutation');
 let activeMaintenanceMutation;
@@ -250,6 +258,7 @@ async function dispatchVerified(req,method,url,getBody,transport={}){
   const priorReceipt=value.requestId?journal.entries.get(value.requestId):null;
   let result;
   try{
+    if(composerIntentRoutes?.reserves(value.requestId)&&!/^\/api\/threads\/[a-zA-Z0-9_-]+\/send$/.test(url.pathname))throw new HttpError(409,'This request ID belongs to an original saved message. Its delivery was kept.');
     if(url.pathname!=='/api/uploads'&&!/^\/api\/uploads\/[a-f0-9-]{36}\/release$/.test(url.pathname))uploadLifecycle?.pinReferences(value);
     const match=/^\/api\/devices\/([a-f0-9-]{36})\/(approve|revoke)$/.exec(url.pathname);
     if(method==='POST'&&match){result=match[2]==='approve'?deviceAttribution.approve(actor,match[1],value.label):deviceAttribution.revoke(actor,match[1]);publish({method:'bridge/devicesChanged',params:{deviceId:result.id,status:result.status}});if(match[2]==='revoke')revokeConnections(match[1]);}
@@ -278,6 +287,17 @@ async function dispatchAction(req, method, url, getBody) {
   }
   if (url.pathname === '/api/storage' && method === 'GET') return runtimeStorageUsage(RUNTIME);
   if (url.pathname === '/api/health' && method === 'GET') return doctorSnapshot();
+  const composerRoute=/^\/api\/threads\/([a-zA-Z0-9_-]+)\/composer-attempts(\/ack)?$/.exec(url.pathname);
+  if(composerRoute&&composerIntentRoutes){
+    const threadId=composerRoute[1];
+    if(method==='GET'&&!composerRoute[2])return composerIntentRoutes.list(threadId);
+    if(method==='POST'){
+      const body=await getBody();
+      const result=composerRoute[2]?await composerIntentRoutes.acknowledge(threadId,body,clientSurface(req)):await composerIntentRoutes.prepare(threadId,body,clientSurface(req));
+      publish({method:'bridge/composerAttemptsChanged',params:{threadId}});
+      return result;
+    }
+  }
   if (url.pathname === '/api/status' && method === 'GET') return {
     hostname: os.hostname(), backendReady: Boolean(rpc?.ready), backendPid: backendState?.pid,
     backendError: rpc?.ready ? null : backendError, workspaces: config.workspaces,
@@ -369,10 +389,10 @@ async function dispatchAction(req, method, url, getBody) {
     return { ...detail, revision, streamId };
   }
   if (method === 'POST') {
-    const b = await getBody();
+    let b = await getBody();
     let operation, action;
     if (url.pathname === '/api/threads') { operation = 'create'; action = () => service.create(b); }
-    else if (match?.[2] === 'send') { operation = `send:${match[1]}`; action = () => service.send(match[1], b); }
+    else if (match?.[2] === 'send') { b=composerIntentRoutes.delivery(match[1],b);operation = `send:${match[1]}`; action = () => service.send(match[1], b); }
     else if (match?.[2] === 'queue') { operation = `queue:${match[1]}`; action = () => service.changeQueued(match[1],b); }
     else if (match?.[2] === 'goal') {operation='goal:'+match[1];action=()=>service.goal(match[1],b);}
     else if (match?.[2] === 'settings') {operation='settings:'+match[1];action=()=>('model' in b||'effort' in b)?service.setModelSettings(match[1],b):service.setPlanMode(match[1],b.planMode);}

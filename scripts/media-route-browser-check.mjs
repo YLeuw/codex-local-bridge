@@ -54,6 +54,7 @@ try {
         socket.onMessage(raw => { receiving = receiving.then(async () => {
           if (!channel.ready) { socket.send(Buffer.from(await channel.handshake(raw))); return; }
           const frame = await channel.open(raw);
+      if (typeof frame.path === 'string' && frame.path.endsWith('/composer-attempts') && !frame.body) return send({id:frame.id,result:{intents:[]}});
           if (frame.subscribe !== undefined) {
             subscriptions.push(frame.subscribe);
             if (frame.subscribe) await send({ event: { method: 'bridge/threadSnapshot', streamId: 'fixture', revision: 1, params: { threadId: frame.subscribe, detail: detail(frame.subscribe) } } });

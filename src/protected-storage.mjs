@@ -178,8 +178,25 @@ export function recoverStorageCipher(bytes, passphrase) {
     throw Error('Recovery key authentication failed. No storage key was changed.');
   }
 }
+function composerArtifact(runtime) {
+  try {
+    return fs.lstatSync(path.join(runtime, 'composer-intents.cbe'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
 export function installRecoveredKey(runtime, cipher, { protect = windowsProtect } = {}) {
   let authenticated = false;
+  const composer = composerArtifact(runtime);
+  if (composer) {
+    // Key recovery proves cryptographic authority, not application-schema support.
+    // Validate before even invoking the key protector; startup owns pure parsing.
+    if (!composer.isFile() || composer.isSymbolicLink() || composer.size > 8 * 1024 * 1024 + 65536)
+      throw invalid();
+    readProtectedFile(path.join(runtime, 'composer-intents.cbe'), cipher);
+    authenticated = true;
+  }
   const keyFile = path.join(runtime, 'storage-key.dpapi');
   if (fs.existsSync(keyFile)) {
     const stat = fs.lstatSync(keyFile);
@@ -340,6 +357,10 @@ export function loadStorageCipher(runtime, { create = false, protect = windowsPr
   const file = path.join(runtime, 'storage-key.dpapi');
   if (!fs.existsSync(file)) {
     if (!create) throw Error('The original protected storage key is missing.');
+    // Presence is authoritative even when corruption hides the encryption magic.
+    // lstat also catches dangling links; never replace the original key blindly.
+    if (composerArtifact(runtime))
+      throw Error('Encrypted data exists but its original storage key is missing.');
     const candidates = ['schedules.json', 'receipts.jsonl', 'schedules.json.unsigned-backup'];
     if (protectedDraftFiles(runtime).length)
       throw Error('Encrypted data exists but its original storage key is missing.');

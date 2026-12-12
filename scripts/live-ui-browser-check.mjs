@@ -126,6 +126,7 @@ try {
         return;
       }
       const frame = await channel.open(raw);
+      if (typeof frame.path === 'string' && frame.path.endsWith('/composer-attempts') && !frame.body) return send({id:frame.id,result:{intents:[]}});
       if (frame.subscribe !== undefined) {
         if (frame.subscribe === 'a') await push();
         return send({ id: frame.id, result: { threadId: frame.subscribe } });

@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { readProtectedFile, writeProtectedFile } from './protected-storage.mjs';
 import { HttpError } from './journal.mjs';
+import { readComposerIntents } from './composer-intents.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const hash = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -251,6 +252,10 @@ export class UploadLifecycle {
     this.timer?.unref?.();
   }
   protectStoredReferences() {
+    const intents = readComposerIntents(path.join(this.runtime, 'composer-intents.cbe'), {
+      cipher: this.cipher
+    });
+    for (const intent of intents) this.pin(intent.delivery.attachments);
     const files = [];
     for (const name of fs.readdirSync(this.runtime))
       if (

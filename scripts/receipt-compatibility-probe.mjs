@@ -42,13 +42,21 @@ export async function inspectTargetReceipts({ payload, data, protect }) {
     );
     const reader = await import(pathToFileURL(path.join(payload, 'src/receipt-store.mjs')).href);
     const file = path.join(data, 'receipts.jsonl');
+    const intentsFile = path.join(data, 'composer-intents.cbe');
+    let intents;
+    try {
+      intents = await fs.lstat(intentsFile);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (intents && (!intents.isFile() || intents.isSymbolicLink())) throw refusal();
     let receipt;
     try {
       receipt = await fs.lstat(file);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
-    if (!receipt && !(await protectedState(data)))
+    if (!receipt && !intents && !(await protectedState(data)))
       return { compatible: true, receiptState: 'empty' };
     if (receipt && (!receipt.isFile() || receipt.isSymbolicLink())) throw refusal();
     const cipher = storage.loadStorageCipher(data, {
@@ -58,6 +66,14 @@ export async function inspectTargetReceipts({ payload, data, protect }) {
     // A readable legacy envelope is not delivery-ready without migration.
     // This probe must never perform that migration on the target's behalf.
     if (receipt && reader.readReceiptFile(file, { cipher }).needsRewrite) throw refusal();
+    if (intents) {
+      const target = await import(
+        pathToFileURL(path.join(payload, 'src/composer-intents.mjs')).href
+      );
+      if (typeof target.readComposerIntents !== 'function') throw refusal();
+      const records = await target.readComposerIntents(intentsFile, { cipher });
+      if (!Array.isArray(records) || records.needsRewrite) throw refusal();
+    }
     return { compatible: true, receiptState: receipt ? 'readable' : 'empty' };
   } catch {
     throw refusal();

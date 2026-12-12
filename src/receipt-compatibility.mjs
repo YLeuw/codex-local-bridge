@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
 import { verifyPayload } from './installation-payload.mjs';
 
 const refusal = () =>
@@ -65,6 +66,24 @@ export async function assertReceiptCompatibility({
       'node_modules/@bufbuild/protobuf/package.json'
     ])
       if (!manifest.files.some((entry) => entry.name === required)) throw refusal();
+    let intents;
+    try {
+      intents = await fs.lstat(path.join(data, 'composer-intents.cbe'));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (intents) {
+      if (!intents.isFile() || intents.isSymbolicLink()) throw refusal();
+      // These are the target reader's own local import closure, not host modules.
+      for (const required of [
+        'src/composer-intents.mjs',
+        'src/validation.mjs',
+        'src/journal.mjs',
+        'src/queue-dispatch.mjs',
+        'src/schedule-integrity.mjs'
+      ])
+        if (!manifest.files.some((entry) => entry.name === required)) throw refusal();
+    }
     const result = await Promise.race([
       launch({
         executable: path.join(payload, 'bin/node.exe'),

@@ -52,7 +52,11 @@ export function installNativeReview(getDetail, api, refresh, changed = () => {})
   byId('close-native-review').onclick = () => dialog.close();
   byId('refresh-native-review').onclick = show;
   acknowledgment.onchange = controls;
-  dialog.addEventListener('close', () => { generation++; loading = false; acknowledgment.checked = false; controls(); });
+  dialog.addEventListener('close', () => {
+    // close is queued: the dialog may already belong to a newly opened review.
+    if (dialog.open) return;
+    generation++; loading = false; acknowledgment.checked = false; controls();
+  });
   async function submit(action) {
     if (confirm.disabled || action==='send-to-chat'&&sendToChat.disabled) return;
     const selected = review, threadId = getDetail().thread.id, expected = key, mine = generation;
