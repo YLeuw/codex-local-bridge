@@ -53,3 +53,12 @@ new StopRequests({ journal: journalPort });
 // @ts-expect-error Recovered rows cannot promise arbitrary completed states.
 const impossibleState: 'delivered' = stops.list('thread_A').data[0].receipt.state;
 void impossibleState;
+// @ts-expect-error Explicit new Stop still requires a concrete string/null native target.
+attempts.beginNew('thread_A', false);
+// @ts-expect-error Retry availability is queried by original request identity, never an index.
+attempts.canRetry(1);
+const freshStop = attempts.beginNew('thread_A', 'turn_A');
+if (freshStop) {
+  // @ts-expect-error Explicit new intent does not make its original body mutable.
+  freshStop.body.requestId = 'replacement';
+}

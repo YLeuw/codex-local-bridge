@@ -81,7 +81,32 @@ export function renderComposerAttempts(threadId,attempts,onRetry,blocked,onConfi
   }
 }
 
-export function renderStopAttempts(threadId, attempts, onRetry, recovery = {}) {
+export function renderCurrentStop(detail, available, pending, onChoose) {
+  let action = byId('stop-current');
+  if (!action) {
+    action = document.createElement('button');
+    action.id = 'stop-current';
+    action.type = 'button';
+    menu.append(action);
+  }
+  const active = Boolean(detail?.activeTurn);
+  action.hidden =
+    !available || !detail?.controlled || (!active && detail.goal?.status !== 'active');
+  action.disabled = pending;
+  action.textContent = active ? 'Stop current response' : 'Pause current goal';
+  action.title = active
+    ? 'Stop the response shown now. The earlier Stop stays unconfirmed.'
+    : 'Pause the current goal. The earlier Stop stays unconfirmed.';
+  action.onclick = onChoose;
+}
+
+export function renderStopAttempts(
+  threadId,
+  attempts,
+  onRetry,
+  recovery = {},
+  canRetry = () => true
+) {
   let panel = byId('unconfirmed-stops');
   if (!panel) {
     panel = document.createElement('details');
@@ -103,7 +128,11 @@ export function renderStopAttempts(threadId, attempts, onRetry, recovery = {}) {
   panel.hidden =
     !attempts.length && !recovery.error && !recovery.truncated && !recovery.legacyUnknown;
   const signature = JSON.stringify([
-    attempts.map((attempt) => [attempt.body.requestId, attempt.status]),
+    attempts.map((attempt) => [
+      attempt.body.requestId,
+      attempt.status,
+      canRetry(attempt.body.requestId)
+    ]),
     Boolean(recovery.error),
     Boolean(recovery.truncated),
     recovery.legacyUnknown || 0
@@ -141,7 +170,7 @@ export function renderStopAttempts(threadId, attempts, onRetry, recovery = {}) {
     retry.type = 'button';
     retry.className = 'subtle';
     retry.textContent = 'Retry original Stop';
-    retry.disabled = attempt.status === 'pending';
+    retry.disabled = attempt.status === 'pending' || !canRetry(attempt.body.requestId);
     retry.onclick = () => onRetry(attempt.body.requestId);
     card.append(title, text, retry);
     list.append(card);

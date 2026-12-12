@@ -56,6 +56,7 @@ node scripts/composer-reload-browser-check.mjs
 node scripts/composer-prepare-browser-check.mjs
 node scripts/composer-draft-retirement-browser-check.mjs
 node scripts/stop-receipt-browser-check.mjs
+node scripts/stop-new-intent-browser-check.mjs
 node scripts/stop-fallback-browser-check.mjs
 node scripts/native-review-lifetime-browser-check.mjs
 node scripts/media-route-browser-check.mjs
