@@ -248,10 +248,10 @@ export class BridgeSupervisor {
       }
       if (this.groups.some((g) => g.workers.some((w) => w.threadId === body.parentThreadId)))
         throw new HttpError(403, 'A worker cannot create another supervisor team.');
-      if (this.groups.some((g) => !g.closed))
+      if (this.groups.some((g) => !g.closed && g.parentThreadId === body.parentThreadId))
         throw new HttpError(
           409,
-          'An open supervisor team already exists. Reuse its subchats or close that team first.'
+          'An open supervisor team already exists for this chat. Reuse its subchats or close that team first.'
         );
       if (this.groups.length >= 200)
         throw new HttpError(
@@ -327,6 +327,90 @@ export class BridgeSupervisor {
           this.changed(group);
           throw uncertain(error);
         }
+      }
+      return publicSupervisorGroup(group);
+    });
+  }
+  reopen(parentThreadId, body) {
+    return this.serial(async () => {
+      checkId(parentThreadId);
+      if (body.activation !== 'bridge-supervisor')
+        throw new HttpError(400, 'Explicit Bridge supervisor activation is required.');
+      if (
+        !Array.isArray(body.workerThreadIds) ||
+        body.workerThreadIds.length < 1 ||
+        body.workerThreadIds.length > 3
+      )
+        throw new HttpError(400, 'Choose the exact existing one to three subchats.');
+      for (const id of body.workerThreadIds) checkId(id);
+      const ids = new Set(body.workerThreadIds);
+      if (ids.size !== body.workerThreadIds.length)
+        throw new HttpError(400, 'Choose distinct existing subchats.');
+      if (this.groups.some((g) => g.workers.some((w) => w.threadId === parentThreadId)))
+        throw new HttpError(403, 'A worker cannot reopen another supervisor team.');
+      if (this.groups.some((g) => !g.closed && g.parentThreadId === parentThreadId))
+        throw new HttpError(409, 'An open supervisor team already exists for this chat.');
+      if (this.groups.some((g) => !g.closed && g.workers.some((w) => ids.has(w.threadId))))
+        throw new HttpError(409, 'An existing subchat already belongs to an open team.');
+      const service = this.service();
+      if (
+        typeof body.workspace !== 'string' ||
+        !path.isAbsolute(body.workspace) ||
+        !service?.config.workspaces.some(
+          (w) => path.resolve(w).toLowerCase() === path.resolve(body.workspace).toLowerCase()
+        )
+      )
+        throw new HttpError(400, 'Choose a configured workspace.');
+      const candidates = this.groups.filter(
+        (g) =>
+          g.closed === true &&
+          g.parentThreadId === parentThreadId &&
+          path.resolve(g.workspace).toLowerCase() === path.resolve(body.workspace).toLowerCase() &&
+          g.workers.length === ids.size &&
+          g.workers.every((w) => ids.has(w.threadId))
+      );
+      if (candidates.length !== 1)
+        throw new HttpError(409, 'Choose one known closed team with its exact original subchats.');
+      const group = candidates[0];
+      if (
+        group.workers.some(
+          (w) =>
+            !['idle', 'failed', 'stopped'].includes(w.state) || w.pendingTask || w.waitingForInput
+        )
+      )
+        throw new HttpError(409, 'Reconcile existing subchat delivery before reopening the team.');
+      if (!this.memory(group.workers.length).sufficient && this.allowLowMemory !== true)
+        throw new HttpError(
+          409,
+          'Not enough available memory to reopen the subchats.',
+          'supervisor_memory_low'
+        );
+      const before = JSON.stringify(group);
+      // Reopening changes only Bridge membership. Do not resume a writer,
+      // recreate a chat, replace a pending request, or submit another prompt.
+      for (const threadId of [parentThreadId, ...group.workers.map((w) => w.threadId)]) {
+        const { thread } = await service.rpc.request(
+          'thread/read',
+          { threadId, includeTurns: false },
+          2000
+        );
+        if (
+          this.service() !== service ||
+          JSON.stringify(group) !== before ||
+          thread?.id !== threadId ||
+          thread.archived === true ||
+          typeof thread.cwd !== 'string' ||
+          !path.isAbsolute(thread.cwd) ||
+          path.resolve(thread.cwd).toLowerCase() !== path.resolve(group.workspace).toLowerCase()
+        )
+          throw new HttpError(409, 'The original chats or their workspace could not be verified.');
+      }
+      group.closed = false;
+      try {
+        this.changed(group);
+      } catch (error) {
+        group.closed = true;
+        throw error;
       }
       return publicSupervisorGroup(group);
     });

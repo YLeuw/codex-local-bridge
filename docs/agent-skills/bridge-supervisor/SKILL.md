@@ -23,7 +23,7 @@ Read `process.env.CODEX_THREAD_ID` for the current main conversation ID. Do not 
 
 ## Coordinate the team
 
-1. Run `list --runtime <data> --parent <main>` first. Reuse an existing open team; do not create duplicates after a disconnect. The server enforces one open main team, one to three workers, and memory admission. Default to two workers unless the user chooses another count. Do not substitute native subagents when admission is refused.
+1. Run `list --runtime <data> --parent <main>` first. Different supervising chats can have concurrent teams. Each parent has at most one open team, with one to three workers and memory admission. Reuse existing workers; do not create duplicates after a disconnect. Default to two workers unless the user chooses another count. Do not substitute native subagents when admission is refused.
 2. Divide work into cohesive tasks with disjoint files or separate worktrees where needed. Give each worker its actual scope, verification, ownership constraints, and output needed for integration. Workers must not recursively start teams. Keep pushing/merging and other main coordinating actions in the supervisor unless explicitly delegated by the user.
 3. Pipe a JSON request to `prepare --runtime <data> --parent <main>`. It writes an encrypted request file with a durable request ID; it does **not** send it. Never save delegated prompts as plaintext files or place them on a command argument. A start request has this shape:
 
@@ -39,6 +39,8 @@ Read `process.env.CODEX_THREAD_ID` for the current main conversation ID. Do not 
    ```
 
 4. Run `start --runtime <data> --input <prepared encrypted file>`. Retain the returned thread IDs and the original encrypted request. For follow-ups, prepare `{ "threadId": "<worker>", "text": "<instruction>" }`, then run `prompt --runtime <data> --parent <main> --input <file>`. Follow-ups use **Queue**.
+
+   To reuse a closed team, prepare `{ "activation": "bridge-supervisor", "workspace": "<configured workspace>", "workerThreadIds": ["<original worker ID>"] }`, then run `reopen --runtime <data> --parent <main> --input <file>`. Supply the exact original worker set from `list`. Reopening restores team membership only; it does not recreate chats, send prompts, resume writers or discard uncertain deliveries. Read current worker state before choosing follow-ups.
 5. Run `watch --runtime <data> --parent <main>` to wait on the existing encrypted event stream. Do not poll status on an interval. Keep useful independent main work moving while workers run.
 6. Collect visible results through the authenticated read helper exported by the installed `scripts/device-control.mjs`: `localDeviceRead(data, '/api/threads/<worker>/transcript')`. Follow its cursor when necessary. These reads are passive; do not resume a thread or take its writer merely to inspect it. The Bridge UI also embeds the results.
 7. Review changes and run appropriate integration checks before committing or publishing. A worker's completion claim is evidence to inspect, not an automatic approval.
