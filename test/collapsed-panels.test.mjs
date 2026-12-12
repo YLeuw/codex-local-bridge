@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import { LiveState, promptSegment } from '../public/live-state.js';
+import { validMediaId } from '../public/media-url.js';
 
 // A small DOM surface keeps these presentation regressions account-free.
 class Node {
@@ -148,6 +149,7 @@ test('opening another chat closes existing detail panels before rendering its co
   let selected;
   const context = {
     navigation: 0,
+    validMediaId,
     leaveDraft: async () => {},
     childChats: { reset() {} },
     document: {

@@ -18,6 +18,7 @@ import { PendingRequestsView } from './requests.js';
 import { QueuedMessagesView, displayUserText } from './queue.js';
 import { QueueActionAttempts } from './queue-attempts.js';
 import { ComposerAttempts } from './composer-attempts.js';
+import { validMediaId, threadMediaUrl } from './media-url.js';
 import { closeComposerOptions, renderComposer, renderComposerAttempts, wireComposer, wireUsage } from './composer.js';
 
 const $ = id => document.getElementById(id);
@@ -128,7 +129,7 @@ const composerDrafts=new ComposerDrafts({api,notice,onState:renderHeader,
   capture:()=>({text:$('message').value,attachments:attachments.ids().filter(Boolean),images:attachments.snapshot()}),
   restore:value=>{
     $('message').value=value.text||'';
-    attachments.restore(value.images||(value.attachments||[]).map((image,index)=>({id:image,name:'Saved attachment',preview:'/api/threads/'+state.threadId+'/media/draft-'+image+'/0'})));
+    attachments.restore(value.images||(value.attachments||[]).filter(validMediaId).map(image=>({id:image,name:'Saved attachment',preview:threadMediaUrl(state.threadId,'draft-'+image,0)})).filter(image=>image.preview));
     renderHeader();
   }
 });
@@ -279,10 +280,11 @@ function messageNode(item) {
     return node;
   }
   const thread=state.threadId;
-  const media=(row,index)=>'/api/threads/'+thread+'/media/'+row+'/'+index;
+  const media=(row,index)=>threadMediaUrl(thread,row,index);
   if(item.type==='imageView') {
+    const source=media(item.id,0);if(!source)return null;
     const card=el('article','message tool tool-card'),image=el('img');
-    image.alt='Image viewed by Codex';image.loading='lazy';image.src=media(item.id,0);
+    image.alt='Image viewed by Codex';image.loading='lazy';image.src=source;
     const pictures=el('div','tool-images');pictures.append(image);card.append(pictures);return card;
   }
   const card=toolCard(item,rowId=>api('/api/threads/'+thread+'/tools/'+rowId),media);
@@ -451,6 +453,7 @@ async function loadHistory() {
   }
 }
 async function openThread(threadId) {
+  if(!validMediaId(threadId)){notice('This chat link is invalid.',true);return;}
   const opening=++navigation;await leaveDraft({navigating:true});if(opening!==navigation)return;
   childChats.reset();
   for (const section of document.querySelectorAll('#chat details')) section.open = false;

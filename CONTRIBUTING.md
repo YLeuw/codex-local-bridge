@@ -52,6 +52,7 @@ node scripts/child-stream-browser-check.mjs --webkit
 node scripts/queue-browser-check.mjs --webkit
 node scripts/queue-receipt-browser-check.mjs
 node scripts/composer-receipt-browser-check.mjs
+node scripts/media-route-browser-check.mjs
 node scripts/device-browser-check.mjs --webkit
 node scripts/phone-recovery-browser-check.mjs
 ```

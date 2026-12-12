@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reject malformed chat links and image identifiers before navigation or private media URL construction.
+
 - Preserve unresolved composer messages independently across chats, including original mode, Steer target and photos. Late replies cannot clear newer drafts, and confirming an old Queue receipt no longer invents a pending queue row.
 
 - Keep unresolved queue actions available for explicit retry with their original request and target, including after navigating away or the queue row disappearing. A late edit result cannot replace another chat's edit dialog.
