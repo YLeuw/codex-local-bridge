@@ -48,6 +48,11 @@ export function readReceiptFile(file, { cipher, plaintext } = {}) {
       throw damaged(line);
     if (
       record.state === 'rejected' &&
+      !(
+        /^queue:[a-zA-Z0-9_-]{1,120}$/.test(record.operation) &&
+        record.reconciliation?.kind === 'queue-validation-before-dispatch' &&
+        typeof record.error === 'string'
+      ) &&
       (!record.operation.startsWith('native-fallback:') ||
         record.reconciliation?.kind !== 'local-validation-before-backend' ||
         record.reconciliation.previousState !== 'uncertain' ||

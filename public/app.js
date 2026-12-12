@@ -16,6 +16,7 @@ import {installDevices} from './devices.js';
 import { LiveState,stableThreadOrder,promptSegment,threadStatusLabel } from './live-state.js';
 import { PendingRequestsView } from './requests.js';
 import { QueuedMessagesView, displayUserText } from './queue.js';
+import { QueueActionAttempts } from './queue-attempts.js';
 import { closeComposerOptions, renderComposer, wireComposer, wireUsage } from './composer.js';
 
 const $ = id => document.getElementById(id);
@@ -56,33 +57,40 @@ window.addEventListener('storage',event=>{if(event.key!=='bridge-dismissed-reque
 const queuedMessages = new QueuedMessagesView({
   onAction:queueAction,
   panel:$('queued-panel'), list:$('queued-messages'), count:$('queued-count'), help:$('queued-help'), more:$('more-queued'),
-  loadMore:cursor=>api(`/api/threads/${state.threadId}/queue?cursor=${encodeURIComponent(cursor)}`)
+  loadMore:cursor=>api(`/api/threads/${state.threadId}/queue?cursor=${encodeURIComponent(cursor)}`),
+  actionState:(thread,queuedId)=>pendingQueueActions.view(thread,queuedId),
+  actionAttempts:thread=>pendingQueueActions.forThread(thread)
 });
 
 let queueEdit=null;
-const pendingQueueActions=new Map();
+const pendingQueueActions=new QueueActionAttempts(id);
 async function queueAction(action,item,detail,editedText) {
-  const thread=detail.thread.id, key=thread+'/'+item.id;
-  if (pendingQueueActions.has(key)) return;
+  const thread=detail.thread.id;
   if (action==='edit' && editedText===undefined) {
     queueEdit={item,detail}; $('queue-edit-text').value=item.controls.editText;
     $('queue-edit-error').textContent=''; $('queue-edit').showModal(); return;
   }
-  const requestId=id();
-  pendingQueueActions.set(key,requestId);
+  const editOwner=queueEdit?.item.id===item.id&&queueEdit.detail.thread.id===thread?queueEdit:null;
+  let attempt;
   try {
-    await api('/api/threads/'+thread+'/queue',{requestId,queuedId:item.id,action,
+    attempt=action==='retry'?pendingQueueActions.retry(thread,item.id):pendingQueueActions.begin(thread,item.id,{queuedId:item.id,action,
       queueRevision:item.controls.revision,
       ...(action==='steer'?{expectedTurnId:detail.activeTurn.id}:{}),
       ...(action==='reorder'?editedText:{}),
       ...(action==='edit'?{text:editedText,expectedText:item.controls.editText}:{})});
+    if(!attempt)return;
+    if(thread===state.threadId)queuedMessages.render(state.detail,false,true);
+    await api(attempt.path,attempt.body);
+    pendingQueueActions.success(attempt);
+    const completedAction=attempt.body.action;
     if (thread===state.threadId) queuedMessages.accepted.delete(item.id);
-    if (action==='edit') $('queue-edit').close();
-    notice(({reorder:'Queue order updated in Codex.',edit:'Queued message updated.',delete:'Queued message deleted.',steer:'Steer delivered.',start:'Response started.'})[action]);
+    if (completedAction==='edit'&&editOwner&&queueEdit===editOwner) $('queue-edit').close();
+    notice(({reorder:'Queue order updated in Codex.',edit:'Queued message updated.',delete:'Queued message deleted.',steer:'Steer delivered.',start:'Response started.'})[completedAction]);
   } catch(e) {
-    if (action==='edit') $('queue-edit-error').textContent=e.message;
+    if(attempt)pendingQueueActions.failure(attempt,e);
+    if (action==='edit') {if(editOwner&&queueEdit===editOwner)$('queue-edit-error').textContent=e.message;}
     else notice(e.message,true);
-  } finally {pendingQueueActions.delete(key);}
+  } finally {if(thread===state.threadId&&state.detail)queuedMessages.render(state.detail,false,true);}
 }
 $('cancel-queue-edit').onclick=()=>$('queue-edit').close();
 $('queue-edit-form').onsubmit=e=>{

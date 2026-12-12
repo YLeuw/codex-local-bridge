@@ -8,6 +8,7 @@ import {
   receiptHash
 } from './receipt-store.mjs';
 import { journalMagic } from './protected-storage.mjs';
+import { queueWasNotDispatched } from './queue-dispatch.mjs';
 
 export class HttpError extends Error {
   constructor(status, message, code = 'request_failed') {
@@ -208,18 +209,36 @@ export class Journal extends EventEmitter {
         });
         return result;
       } catch (e) {
+        const queueAction = /^queue:[a-zA-Z0-9_-]{1,120}$/.test(operation);
+        const rejected = queueAction && queueWasNotDispatched(e);
         await this.append({
           id,
           fingerprint,
           operation,
-          state: 'uncertain',
+          state: rejected ? 'rejected' : 'uncertain',
           at: new Date().toISOString(),
           requestedAt,
           error: String(e.message).slice(0, 2000),
           ...(e.threadId ? { threadId: e.threadId } : {}),
-          ...(previous?.reconciliation ? { reconciliation: previous.reconciliation } : {}),
+          ...(rejected
+            ? { reconciliation: { kind: 'queue-validation-before-dispatch' } }
+            : previous?.reconciliation
+              ? { reconciliation: previous.reconciliation }
+              : {}),
           ...(client ? { client } : {})
         });
+        if (queueAction) {
+          const error = new HttpError(
+            rejected ? e.status || 503 : 503,
+            rejected
+              ? e.message
+              : 'The queue change may have completed. Check the original chat before retrying.',
+            rejected ? 'queue_action_rejected' : 'delivery_unknown'
+          );
+          error.cause = e;
+          if (e.threadId) error.threadId = e.threadId;
+          throw error;
+        }
         throw e;
       }
     })();

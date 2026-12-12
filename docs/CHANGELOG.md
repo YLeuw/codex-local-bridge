@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Keep unresolved queue actions available for explicit retry with their original request and target, including after navigating away or the queue row disappearing. A late edit result cannot replace another chat's edit dialog.
+- Distinguish queue refusals verified before dispatch from unknown delivery after a mutation was invoked. New queue refusal receipts require a compatible reader; see [Operations](OPERATIONS.md#local-data-and-retention) before rollback.
+- Block further delivery after an ambiguous receipt write, and preserve unresolved Stop intent during queue recovery.
+
 ## 1.0.2
 
 - Restore Review for genuinely paused native chats when their turn summary omits findings. Use the native review to verify the current turn, and retain known paused status while its connection is unavailable. Keep terminal new-chat warnings hidden.

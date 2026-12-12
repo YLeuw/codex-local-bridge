@@ -15,6 +15,7 @@
     "src/queue-lifecycle.mjs",
     "src/request-lifecycle.mjs",
     "test/types/lifecycle-contracts.ts",
+    "test/types/queue-dispatch.ts",
     "src/queue-controls.mjs"
   ]
 }
