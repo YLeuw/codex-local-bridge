@@ -11,9 +11,9 @@ export function testArguments(root, platform = process.platform) {
     .map((entry) => path.join('test', entry.name))
     .sort();
   if (!files.length) throw Error('No test/*.test.mjs files found.');
-  // PowerShell cold starts contend heavily when every test file runs at once.
-  // Bound file-level parallelism; individual assertions and deadlines remain real.
-  return ['--test', ...(platform === 'win32' ? ['--test-concurrency=2'] : []), ...files];
+  // PowerShell and its child tools run in fixtures on both CI platforms.
+  // Use the same resource budget; individual assertions and deadlines remain real.
+  return ['--test', '--test-concurrency=2', ...files];
 }
 
 export function runTests(root) {
