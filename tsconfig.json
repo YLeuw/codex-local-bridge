@@ -17,6 +17,7 @@
     "test/types/lifecycle-contracts.ts",
     "test/types/queue-dispatch.ts",
     "test/types/composer-attempts.ts",
+    "test/types/composer-draft-delivery.ts",
     "src/queue-controls.mjs"
   ]
 }

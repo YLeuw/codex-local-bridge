@@ -14,7 +14,7 @@ const body = (overrides = {}) => ({
   attachments: [],
   ...overrides
 });
-async function fixture(t, { validateAndPinMedia } = {}) {
+async function fixture(t, { validateAndPinMedia, retireDraft } = {}) {
   const runtime = await fs.mkdtemp(path.join(os.tmpdir(), 'composer-routes-review-'));
   t.after(async () => {
     assert.equal(path.dirname(await fs.realpath(runtime)), await fs.realpath(os.tmpdir()));
@@ -24,11 +24,221 @@ async function fixture(t, { validateAndPinMedia } = {}) {
   const cipher = new StorageCipher(Buffer.alloc(32, 27)),
     store = new ComposerIntents({ runtime, cipher }),
     journal = new Journal(path.join(runtime, 'receipts.cbe'), { cipher, autoCompact: false }),
-    routes = new ComposerIntentRoutes({ store, journal, validateAndPinMedia });
+    routes = new ComposerIntentRoutes({ store, journal, validateAndPinMedia, retireDraft });
   return { runtime, cipher, store, journal, routes };
 }
 const prepare = (f, delivery = body(), requestId = 'synthetic_prepare_12345', thread = 'chat_A') =>
   f.routes.prepare(thread, { requestId, delivery }, { deviceId: 'synthetic_device' });
+
+for (const boundary of ['pending-before-write', 'complete-before-write', 'complete-after-write']) {
+  test(`ACK ${boundary} failure retains the original intent until durable completion can be recovered`, async (t) => {
+    let retirements = 0,
+      deliveries = 0;
+    const newerDraft = {
+      text: 'Synthetic newer preserved draft',
+      attachments: [],
+      revision: 'newer-revision'
+    };
+    const f = await fixture(t, {
+      retireDraft: async () => {
+        retirements++;
+        return { retired: true, draft: newerDraft };
+      }
+    });
+    await prepare(f);
+    await dispatch(f, body(), 'chat_A', async () => {
+      deliveries++;
+      return { status: 'queued' };
+    });
+    const ack = {
+      requestId: 'synthetic_durable_ack_12345',
+      intentId: body().requestId,
+      expectedDraftRevision: 'old-revision'
+    };
+    const append = fs.appendFile.bind(fs);
+    let writes = 0;
+    t.mock.method(fs, 'appendFile', async (file, bytes, options) => {
+      if (file !== f.journal.file) return append(file, bytes, options);
+      const ordinal = ++writes;
+      if (ordinal === (boundary === 'pending-before-write' ? 1 : 2)) {
+        if (boundary === 'complete-after-write') await append(file, bytes, options);
+        throw Object.assign(Error('Synthetic ACK flush failure'), { code: 'ENOSPC' });
+      }
+      return append(file, bytes, options);
+    });
+    try {
+      await assert.rejects(
+        f.routes.acknowledge('chat_A', ack),
+        (error) => error.code === 'delivery_unknown'
+      );
+      assert.deepEqual(
+        f.store.get(body().requestId)?.delivery,
+        body(),
+        'An unsuccessful ACK must retain cleanup recovery'
+      );
+      assert.equal(retirements, boundary === 'pending-before-write' ? 0 : 1);
+      assert.equal(newerDraft.text, 'Synthetic newer preserved draft');
+    } finally {
+      t.mock.restoreAll();
+    }
+    const journal = new Journal(f.journal.file, { cipher: f.cipher, autoCompact: false });
+    const store = new ComposerIntents({ runtime: f.runtime, cipher: f.cipher });
+    let recoveredRetirements = 0;
+    const routes = new ComposerIntentRoutes({
+      store,
+      journal,
+      retireDraft: async () => {
+        recoveredRetirements++;
+        throw Error('Must not repeat confirmed retirement');
+      }
+    });
+    assert.deepEqual(
+      await dispatch({ ...f, journal, routes }, body(), 'chat_A', async () => {
+        deliveries++;
+      }),
+      { status: 'queued' }
+    );
+    assert.equal(deliveries, 1);
+    if (boundary === 'complete-after-write') {
+      const result = await routes.acknowledge('chat_A', ack);
+      assert.deepEqual(result, { status: 'acknowledged', draft: newerDraft });
+      assert.equal(store.get(body().requestId), undefined);
+      assert.deepEqual(await routes.acknowledge('chat_A', ack), result);
+      assert.equal(retirements, 1);
+    } else {
+      assert.deepEqual(store.get(body().requestId).delivery, body());
+      if (boundary === 'complete-before-write')
+        await assert.rejects(
+          routes.acknowledge('chat_A', ack),
+          (error) => error.code === 'delivery_unknown'
+        );
+    }
+    assert.equal(recoveredRetirements, 0);
+  });
+}
+
+test('ACK with an ambiguous matching draft retains the intent rather than forgetting delivered draft content', async (t) => {
+  let observed;
+  const draft = {
+    text: 'Synthetic original',
+    attachments: [],
+    revision: 'newer-synthetic-revision'
+  };
+  const f = await fixture(t, {
+    retireDraft: async (record, revision) => {
+      observed = { record, revision };
+      return { retired: false, draft };
+    }
+  });
+  await prepare(f);
+  await dispatch(f);
+  const result = await f.routes.acknowledge('chat_A', {
+    requestId: 'synthetic_retire_ack_1234',
+    intentId: body().requestId
+  });
+  assert.equal(result.status, 'draft_changed');
+  assert.deepEqual(result.draft, draft);
+  assert.ok(f.store.get(body().requestId));
+  assert.equal(observed.record.delivery.text, body().text);
+  assert.equal(observed.revision, null);
+});
+
+test('retirement failure keeps the original intent and cannot turn an ACK retry into another native action', async (t) => {
+  let retirements = 0;
+  const f = await fixture(t, {
+    retireDraft: async () => {
+      retirements++;
+      throw Error('Synthetic retirement persistence failure');
+    }
+  });
+  await prepare(f);
+  await dispatch(f);
+  const ack = { requestId: 'synthetic_retire_fail_1234', intentId: body().requestId };
+  await assert.rejects(f.routes.acknowledge('chat_A', ack));
+  assert.ok(f.store.get(body().requestId));
+  await assert.rejects(f.routes.acknowledge('chat_A', ack));
+  assert.equal(retirements, 1);
+});
+
+test('ACK retires only the stored original at its captured revision and deduplicates retirement', async (t) => {
+  const seen = [],
+    empty = { text: '', attachments: [], revision: 'retired-synthetic' };
+  const f = await fixture(t, {
+    retireDraft: async (record, revision) => {
+      seen.push({ record, revision });
+      return { retired: true, draft: empty };
+    }
+  });
+  await prepare(f);
+  await dispatch(f);
+  const ack = {
+    requestId: 'synthetic_retire_good_1234',
+    intentId: body().requestId,
+    expectedDraftRevision: 'original-synthetic-revision'
+  };
+  const original = structuredClone(ack),
+    pending = f.routes.acknowledge('chat_A', ack);
+  ack.expectedDraftRevision = 'forged-later-revision';
+  const result = await pending;
+  assert.deepEqual(result, { status: 'acknowledged', draft: empty });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].revision, original.expectedDraftRevision);
+  assert.deepEqual(seen[0].record.delivery, body());
+  assert.equal(f.store.get(body().requestId), undefined);
+  assert.deepEqual(await f.routes.acknowledge('chat_A', original), result);
+  assert.equal(seen.length, 1);
+});
+
+test('malformed retirement revisions or client text cannot reach retirement or remove an intent', async (t) => {
+  let calls = 0;
+  const f = await fixture(t, {
+    retireDraft: async () => {
+      calls++;
+      return { retired: true, draft: null };
+    }
+  });
+  await prepare(f);
+  await dispatch(f);
+  for (const [index, extra] of [
+    { expectedDraftRevision: 17 },
+    { expectedDraftRevision: {} },
+    { expectedDraftRevision: '' },
+    { text: 'client-provided-original' }
+  ].entries())
+    await assert.rejects(
+      f.routes.acknowledge('chat_A', {
+        requestId: 'synthetic_bad_ack_' + index,
+        intentId: body().requestId,
+        ...extra
+      }),
+      (error) => error.status === 400
+    );
+  assert.equal(calls, 0);
+  assert.ok(f.store.get(body().requestId));
+});
+test('ACK exposes a retirement base only when the server callback proves an actual clear', async (t) => {
+  for (const clears of [false, true]) {
+    const revision = 'synthetic-original-revision';
+    const f = await fixture(t, {
+      retireDraft: async () => ({
+        retired: true,
+        draft: { text: '', attachments: [], revision: 'synthetic-result-revision' },
+        ...(clears ? { clearedFrom: revision } : {})
+      })
+    });
+    await prepare(f);
+    await dispatch(f);
+    const ack = {
+      requestId: 'synthetic_clear_proof_ack',
+      intentId: body().requestId,
+      expectedDraftRevision: revision
+    };
+    const result = await f.routes.acknowledge('chat_A', ack);
+    if (clears) assert.deepEqual(result.draftRetirement, { baseRevision: revision });
+    else assert.equal(Object.hasOwn(result, 'draftRetirement'), false);
+    assert.deepEqual(await f.routes.acknowledge('chat_A', ack), result);
+  }
+});
 async function dispatch(
   f,
   delivery = body(),

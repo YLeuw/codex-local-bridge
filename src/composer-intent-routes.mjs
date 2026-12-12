@@ -30,8 +30,13 @@ function fingerprint(threadId, delivery) {
 // Storage and receipt reads do not depend on, resume, or attach a native owner.
 export class ComposerIntentRoutes {
   #preparing = new Map();
-  constructor({ store, journal, validateAndPinMedia }) {
-    Object.assign(this, { store, journal, validateAndPinMedia });
+  constructor({
+    store,
+    journal,
+    validateAndPinMedia,
+    retireDraft = async () => ({ retired: true, draft: null })
+  }) {
+    Object.assign(this, { store, journal, validateAndPinMedia, retireDraft });
   }
   reserves(id) {
     return this.store.get(id) !== undefined || this.#preparing.has(id);
@@ -129,9 +134,11 @@ export class ComposerIntentRoutes {
   async acknowledge(threadId, body, actor) {
     body = structuredClone(body);
     checkId(threadId);
-    fields(body, ['requestId', 'intentId']);
+    fields(body, ['requestId', 'intentId', 'expectedDraftRevision']);
     requestId(body.requestId);
     requestId(body.intentId);
+    const revision = body.expectedDraftRevision ?? null;
+    if (revision !== null) checkId(revision);
     if (
       body.requestId === body.intentId ||
       this.store.get(body.requestId) ||
@@ -149,18 +156,39 @@ export class ComposerIntentRoutes {
     )
       throw conflict();
     if (record) this.receipt(record);
-    return this.journal.run(
+    const result = await this.journal.run(
       body.requestId,
       'composer-ack:' + threadId,
       body,
       async () => {
-        if (record)
-          await this.store.acknowledge(body.intentId, {
-            receipt: this.journal.entries.get(body.intentId)
-          });
-        return { status: 'acknowledged' };
+        let draft = null;
+        let draftRetirement;
+        if (record) {
+          // Only the stored delivery and its confirmed receipt authorize
+          // retirement. The browser revision is merely a concurrency token.
+          this.receipt(record);
+          const result = await this.retireDraft(record, revision);
+          if (!result || typeof result.retired !== 'boolean')
+            throw new HttpError(503, 'The delivered draft could not be reconciled.');
+          draft = result.draft ?? null;
+          if (!result.retired) return { status: 'draft_changed', draft };
+          if (Object.hasOwn(result, 'clearedFrom'))
+            draftRetirement = { baseRevision: result.clearedFrom };
+        }
+        return { status: 'acknowledged', draft, ...(draftRetirement ? { draftRetirement } : {}) };
       },
       actor
     );
+    if (result.status === 'acknowledged') {
+      // Retain the recovery record until the ACK completion is durable. A
+      // cached completion can finish this idempotent removal after restart,
+      // without repeating draft retirement or the original send.
+      const current = this.store.get(body.intentId);
+      if (current) this.receipt(current);
+      await this.store.acknowledge(body.intentId, {
+        receipt: this.journal.entries.get(body.intentId)
+      });
+    }
+    return result;
   }
 }

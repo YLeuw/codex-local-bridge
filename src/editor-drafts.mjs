@@ -406,6 +406,96 @@ export class BridgeDrafts {
       return rebaseAcknowledgedEpoch({ ...stored, ...(await this.native.snapshot(id)) });
     return stored;
   }
+  retireDelivered(id, body) {
+    checkId(id);
+    if (this.isMaintenance())
+      throw new HttpError(
+        503,
+        'Bridge state maintenance is running. Delivered draft retirement is deferred.'
+      );
+    if (!this.cipher) throw new HttpError(503, 'Protected draft storage is unavailable.');
+    const validBody = (value) =>
+      record(value) &&
+      typeof value.text === 'string' &&
+      value.text.length <= 50000 &&
+      Array.isArray(value.attachments) &&
+      value.attachments.length <= 4 &&
+      value.attachments.every(
+        (item) =>
+          typeof item === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(item)
+      );
+    if (
+      !validBody(body) ||
+      !(
+        body.expectedRevision === null ||
+        (typeof body.expectedRevision === 'string' &&
+          /^[a-zA-Z0-9_-]{1,120}$/.test(body.expectedRevision))
+      )
+    )
+      throw new HttpError(400, 'Invalid delivered draft.');
+    // Capture before waiting behind a native-sensitive save. This operation owns
+    // only the protected Bridge copy, never the live native composer.
+    const original = {
+      text: body.text,
+      attachments: [...body.attachments],
+      expectedRevision: body.expectedRevision
+    };
+    const operation = (this.operations.get(id) || Promise.resolve())
+      .catch(() => {})
+      .then(() => {
+        if (this.isMaintenance())
+          throw new HttpError(
+            503,
+            'Bridge state maintenance is running. Delivered draft retirement is deferred.'
+          );
+        const file = this.file(id);
+        const present = protectedDraftFiles(this.runtime).includes(file);
+        const current = present ? JSON.parse(readProtectedFile(file, this.cipher)) : null;
+        if (
+          present &&
+          (!validBody(current) ||
+            typeof current.revision !== 'string' ||
+            !/^[a-zA-Z0-9_-]{1,120}$/.test(current.revision))
+        )
+          throw new HttpError(503, 'Protected draft storage could not be verified.');
+        if (current) {
+          if (!current.text && !current.attachments.length)
+            return { retired: true, draft: current };
+          const same =
+            current.text === original.text &&
+            current.attachments.length === original.attachments.length &&
+            current.attachments.every((item, index) => item === original.attachments[index]);
+          if (!same) return { retired: true, draft: current };
+          if (current.revision !== original.expectedRevision)
+            return { retired: false, draft: current };
+        }
+        const draft = {
+          text: '',
+          attachments: [],
+          revision: crypto.randomUUID(),
+          nativeSync: 'unavailable',
+          nativeRevision: null
+        };
+        fs.mkdirSync(this.directory, { recursive: true });
+        writeProtectedFile(file, Buffer.from(JSON.stringify(draft)), this.cipher);
+        return { retired: true, draft, clearedFrom: original.expectedRevision };
+      });
+    return this.trackOperation(id, operation);
+  }
+  trackOperation(id, operation) {
+    this.operations.set(id, operation);
+    this.pendingWrites.add(operation);
+    operation.then(
+      () => this.pendingWrites.delete(operation),
+      () => this.pendingWrites.delete(operation)
+    );
+    operation
+      .finally(() => {
+        if (this.operations.get(id) === operation) this.operations.delete(id);
+      })
+      .catch(() => {});
+    return operation;
+  }
   save(id, body) {
     checkId(id);
     if (this.isMaintenance())
@@ -516,17 +606,6 @@ export class BridgeDrafts {
         }
         return confirmedSnapshot ? { ...this.read(id), ...confirmedSnapshot } : this.snapshot(id);
       });
-    this.operations.set(id, operation);
-    this.pendingWrites.add(operation);
-    operation.then(
-      () => this.pendingWrites.delete(operation),
-      () => this.pendingWrites.delete(operation)
-    );
-    operation
-      .finally(() => {
-        if (this.operations.get(id) === operation) this.operations.delete(id);
-      })
-      .catch(() => {});
-    return operation;
+    return this.trackOperation(id, operation);
   }
 }
