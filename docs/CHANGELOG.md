@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve unresolved composer messages independently across chats, including original mode, Steer target and photos. Late replies cannot clear newer drafts, and confirming an old Queue receipt no longer invents a pending queue row.
+
 - Keep unresolved queue actions available for explicit retry with their original request and target, including after navigating away or the queue row disappearing. A late edit result cannot replace another chat's edit dialog.
 - Distinguish queue refusals verified before dispatch from unknown delivery after a mutation was invoked. New queue refusal receipts require a compatible reader; see [Operations](OPERATIONS.md#local-data-and-retention) before rollback.
 - Block further delivery after an ambiguous receipt write, and preserve unresolved Stop intent during queue recovery.
