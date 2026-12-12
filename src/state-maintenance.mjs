@@ -13,7 +13,8 @@ export class StateMaintenance {
     restoreBlocked = false,
     pendingBackground = () => [],
     pendingPromptWrites = () => [],
-    onIdle = () => {}
+    onIdle = () => {},
+    isSuspended = () => false
   }) {
     Object.assign(this, {
       runtime,
@@ -26,11 +27,14 @@ export class StateMaintenance {
       restoreBlocked,
       pendingBackground,
       pendingPromptWrites,
-      onIdle
+      onIdle,
+      isSuspended
     });
     this.busy = false;
+    this.deferredSchedulerStart = false;
   }
   async run(requestId, kind, { automatic = false, client } = {}) {
+    if (this.isSuspended()) throw new HttpError(503, 'Bridge writers are temporarily suspended.');
     if (this.restoreBlocked)
       throw new HttpError(
         503,
@@ -103,15 +107,39 @@ export class StateMaintenance {
       );
     } finally {
       this.busy = false;
-      for (const current of new Set([service, this.service()]))
-        if (current) {
-          current.maintenance = false;
-          current.queues.suspended = false;
-          for (const id of current.waitingQueues) current.advanceQueue(id);
+      this.deferredSchedulerStart ||= wasStarted;
+      if (!this.isSuspended()) {
+        for (const current of new Set([service, this.service()]))
+          if (current) {
+            current.maintenance = false;
+            current.queues.suspended = false;
+            for (const id of current.waitingQueues) current.advanceQueue(id);
+          }
+        if (
+          !this.restoreBlocked &&
+          this.deferredSchedulerStart &&
+          !this.scheduler?.storage?.failed
+        ) {
+          this.deferredSchedulerStart = false;
+          this.scheduler?.start();
         }
-      if (!this.restoreBlocked && wasStarted && !this.scheduler?.storage?.failed)
-        this.scheduler?.start();
-      this.onIdle();
+        this.onIdle();
+      }
     }
+  }
+  resumeAfterSuspension() {
+    if (this.isSuspended() || this.busy || this.restoreBlocked) return false;
+    const current = this.service();
+    if (current) {
+      current.maintenance = false;
+      current.queues.suspended = false;
+      for (const id of current.waitingQueues) current.advanceQueue(id);
+    }
+    if (this.deferredSchedulerStart && !this.scheduler?.storage?.failed) {
+      this.deferredSchedulerStart = false;
+      this.scheduler?.start();
+    }
+    this.onIdle();
+    return true;
   }
 }

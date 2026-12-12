@@ -1,0 +1,26 @@
+{
+  "releaseTag": "v1.0.2",
+  "tagObject": "2bde57a4ef779a50009d771c93b397942d174bda",
+  "sourceCommit": "5d40fd0a14b75dc27b0af6035c1a0b923d7e96ec",
+  "files": {
+    "receipt-store.mjs": {
+      "sourcePath": "src/receipt-store.mjs",
+      "gitBlob": "ac5a9fbf1a1596a5205435690683ae65147b1cc2",
+      "sha256": "747e30e3fd1a3c51d52e3a3202aa46cb66d9440b6ac35846604f32956bfe2f4c",
+      "bytes": 6076
+    },
+    "protected-storage.mjs": {
+      "sourcePath": "src/protected-storage.mjs",
+      "gitBlob": "7bbd6e32ce9096c14449f49c74c0763956c2f8de",
+      "sha256": "505d8b7c2422aa1d0574a4b766384494b02bcf59988252ef6063bccbc82cc92f",
+      "bytes": 16649
+    }
+  },
+  "dependency": {
+    "package": "@bufbuild/protobuf",
+    "version": "2.17.0",
+    "resolved": "https://registry.npmjs.org/@bufbuild/protobuf/-/protobuf-2.17.0.tgz",
+    "integrity": "sha512-hcPkSz6D7MiTU/5VBBhK+kxaYDoOdQ6yJRFJ3kS8Nydp+VZXfg1vrpABKPNod8bXMufsVCmiUJVIKFzCzta4uw==",
+    "license": "(Apache-2.0 AND BSD-3-Clause)"
+  }
+}

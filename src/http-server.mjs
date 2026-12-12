@@ -189,6 +189,31 @@ export function createBridgeServer({
           throw new HttpError(403, 'Local installation control requires its owned host.');
         if (url.pathname === '/api/local-install/health' && req.method === 'GET')
           return json(res, 200, await localInstallation.health());
+        if (
+          url.pathname === '/api/local-install/drain/status' &&
+          req.method === 'GET' &&
+          typeof localInstallation.drainStatus === 'function'
+        )
+          return json(res, 200, await localInstallation.drainStatus());
+        if (
+          req.method === 'POST' &&
+          ['/api/local-install/drain/acquire', '/api/local-install/drain/release'].includes(
+            url.pathname
+          )
+        ) {
+          const method = url.pathname.endsWith('/acquire') ? 'acquireDrain' : 'releaseDrain';
+          if (typeof localInstallation[method] !== 'function')
+            throw new HttpError(404, 'Reversible writer control is unavailable.');
+          const value = await body(req);
+          if (
+            !value ||
+            typeof value.barrierId !== 'string' ||
+            value.barrierId.length !== 36 ||
+            !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value.barrierId)
+          )
+            throw new HttpError(400, 'An opaque writer barrier identity is required.');
+          return json(res, 200, await localInstallation[method](value.barrierId));
+        }
         if (url.pathname === '/api/local-install/quiesce' && req.method === 'POST') {
           const result = await localInstallation.quiesce();
           res.once('finish', () => setImmediate(() => localInstallation.onQuiesced()));

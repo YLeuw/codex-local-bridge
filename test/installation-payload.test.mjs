@@ -22,7 +22,9 @@ async function fixture(t) {
   const saved=Buffer.from('synthetic-protected-state-sentinel');
   await fs.writeFile(path.join(data,'pending.cbp'),saved);
   const events=[];
-  const host={async enterMaintenance(){events.push('enter');},async start(c){events.push('start:'+c.record.id);assert.equal(c.dataRoot,data);},async ready(c){events.push('ready:'+c.record.id);return true;},async stop(c){events.push('stop:'+c.record.id);},async leaveMaintenance(){events.push('leave');}};
+  // This lifecycle fixture has no running writer or serialized receipt format.
+  // Actual target readers and race outcomes are verified in separate suites.
+  const host={async verifyStoredState(){},async withWriterDrain(callback){return callback();},async enterMaintenance(){events.push('enter');},async start(c){events.push('start:'+c.record.id);assert.equal(c.dataRoot,data);},async ready(c){events.push('ready:'+c.record.id);return true;},async stop(c){events.push('stop:'+c.record.id);},async leaveMaintenance(){events.push('leave');}};
   async function bundle(version) {
     const bundle=path.join(directory,'bundle-'+version);await fs.mkdir(bundle);
     const bytes=Buffer.from('synthetic source '+version);await fs.writeFile(path.join(bundle,'app.mjs'),bytes);
@@ -96,7 +98,8 @@ test('interrupted activation is explicit and recoverable; a changed previous pay
   await fs.writeFile(path.join(f.root,'installation.json'),JSON.stringify(pending));
   await fs.writeFile(path.join(f.root,'versions',first.id,'app.mjs'),'changed');f.events.length=0;
   await assert.rejects(recoverActivation(f.root,f.host),/file integrity mismatch/);
-  assert.deepEqual(f.events,['enter','stop:'+second.id]);assert.ok((await readInstallation(f.root)).transaction);
+  // Invalid previous bytes must be detected before stopping the candidate.
+  assert.deepEqual(f.events,[]);assert.ok((await readInstallation(f.root)).transaction);
 });
 
 test('concurrent maintenance, partial runtime bundles and missing host adapters fail closed',async t=>{

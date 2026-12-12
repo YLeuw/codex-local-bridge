@@ -236,7 +236,15 @@ export async function stagePayload(root, bundle, expectedManifest) {
 }
 
 function requireHost(host) {
-  for (const method of ['enterMaintenance', 'start', 'ready', 'stop', 'leaveMaintenance'])
+  for (const method of [
+    'verifyStoredState',
+    'withWriterDrain',
+    'enterMaintenance',
+    'start',
+    'ready',
+    'stop',
+    'leaveMaintenance'
+  ])
     if (typeof host?.[method] !== 'function')
       fail(
         'Activation requires an owned Bridge host adapter; source staging does not start processes.'
@@ -267,21 +275,31 @@ async function ready(host, target, timeout) {
     clearTimeout(timer);
   }
 }
-async function restorePrevious(root, state, host, timeout) {
+async function readable(root, state, record, host) {
+  if (!record) return;
+  await verifiedRecord(root, record);
+  await host.verifyStoredState(context(root, state, record));
+}
+async function restorePrevious(root, state, host, timeout, recovering = false) {
   const transaction = state.transaction;
-  // The host uses authenticated role proof plus executable and creation identity.
-  await host.stop(context(root, state, transaction.candidate));
-  if (transaction.previous) await verifiedRecord(root, transaction.previous);
-  const restored = { ...state, active: transaction.previous };
-  await writeState(root, restored);
-  if (restored.active && !(await host.shouldRemainStopped?.())) {
-    const previous = context(root, restored, restored.active);
-    await host.start(previous);
-    if ((await ready(host, previous, timeout)) !== true)
-      fail('Previous Bridge version is not ready; maintenance remains active.');
-  }
-  await writeState(root, { ...restored, transaction: null });
-  await host.leaveMaintenance();
+  // Candidate startup may have written a format the previous reader cannot read.
+  // Check before stopping it, then again with actual writers held.
+  await readable(root, state, transaction.previous, host);
+  return host.withWriterDrain(async () => {
+    await readable(root, state, transaction.previous, host);
+    if (recovering) await host.enterMaintenance();
+    await host.stop(context(root, state, transaction.candidate));
+    const restored = { ...state, active: transaction.previous };
+    await writeState(root, restored);
+    if (restored.active && !(await host.shouldRemainStopped?.())) {
+      const previous = context(root, restored, restored.active);
+      await host.start(previous);
+      if ((await ready(host, previous, timeout)) !== true)
+        fail('Previous Bridge version is not ready; maintenance remains active.');
+    }
+    await writeState(root, { ...restored, transaction: null });
+    await host.leaveMaintenance();
+  });
 }
 
 // Host hooks are mandatory. The Windows guardian only quiesces its authenticated
@@ -296,38 +314,49 @@ export async function activatePayload(root, candidate, host, { readinessTimeout 
     await verifiedRecord(root, candidate);
     if (state.active) await verifiedRecord(root, state.active);
     if (state.active?.id === candidate.id) fail('Candidate is already active.');
-    const pending = { ...state, transaction: { candidate, previous: state.active } };
-    await writeState(root, pending);
-    try {
-      await host.enterMaintenance();
-      await writeState(root, { ...pending, active: candidate });
-      const next = context(root, state, candidate);
-      await host.start(next);
-      if ((await ready(host, next, readinessTimeout)) !== true)
-        fail('Candidate readiness was not confirmed.');
-      await writeState(root, {
-        ...pending,
-        active: candidate,
-        previous: state.active,
-        transaction: null
-      });
-    } catch (error) {
+    const initiallyStopped = Boolean(await host.shouldRemainStopped?.());
+    await readable(root, state, candidate, host);
+    return host.withWriterDrain(async () => {
+      await readable(root, state, candidate, host);
+      if (!initiallyStopped && (await host.shouldRemainStopped?.()))
+        throw Object.assign(Error('Bridge was deliberately stopped during update verification.'), {
+          code: 'installation_stopped'
+        });
+      const pending = { ...state, transaction: { candidate, previous: state.active } };
+      await writeState(root, pending);
       try {
-        await restorePrevious(root, pending, host, readinessTimeout);
-      } catch (rollbackError) {
-        throw Object.assign(
-          new AggregateError(
-            [error, rollbackError],
-            'Activation and rollback require reconciliation.',
-            { cause: error }
-          ),
-          { code: 'activation_rollback_failed' }
-        );
+        await host.enterMaintenance();
+        await writeState(root, { ...pending, active: candidate });
+        if (!(await host.shouldRemainStopped?.())) {
+          const next = context(root, state, candidate);
+          await host.start(next);
+          if ((await ready(host, next, readinessTimeout)) !== true)
+            fail('Candidate readiness was not confirmed.');
+        }
+        await writeState(root, {
+          ...pending,
+          active: candidate,
+          previous: state.active,
+          transaction: null
+        });
+      } catch (error) {
+        try {
+          await restorePrevious(root, pending, host, readinessTimeout);
+        } catch (rollbackError) {
+          throw Object.assign(
+            new AggregateError(
+              [error, rollbackError],
+              'Activation and rollback require reconciliation.',
+              { cause: error }
+            ),
+            { code: 'activation_rollback_failed' }
+          );
+        }
+        throw error;
       }
-      throw error;
-    }
-    await host.leaveMaintenance();
-    return readInstallation(root);
+      await host.leaveMaintenance();
+      return readInstallation(root);
+    });
   });
 }
 export async function recoverActivation(root, host) {
@@ -335,8 +364,7 @@ export async function recoverActivation(root, host) {
   return locked(root, async () => {
     const state = await readInstallation(root);
     if (!state.transaction) fail('No interrupted activation exists.');
-    await host.enterMaintenance();
-    await restorePrevious(root, state, host, 30000);
+    await restorePrevious(root, state, host, 30000, true);
     return readInstallation(root);
   });
 }

@@ -28,10 +28,14 @@ export class OwnedGuardian {
     this.config = await jsonFile(path.join(this.data, 'config.json'));
     return this.installation;
   }
-  async webControl(action) {
+  async webControl(action, body) {
     const response = await this.fetchImpl(webUrl(this.config) + '/api/local-install/' + action, {
       method: action === 'health' ? 'GET' : 'POST',
-      headers: { Authorization: 'Bearer ' + this.token },
+      headers: {
+        Authorization: 'Bearer ' + this.token,
+        ...(body ? { 'Content-Type': 'application/json' } : {})
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(action === 'health' ? 2500 : 30000)
     });
     if (!response.ok) throw Error('Owned web control is unavailable.');
@@ -178,9 +182,17 @@ export class OwnedGuardian {
     if (
       message.installationId !== this.installation.id ||
       !equal(message.token, this.token) ||
-      !['status', 'maintenance', 'launch', 'resume', 'stop', 'handoff', 'retire'].includes(
-        message.command
-      )
+      ![
+        'status',
+        'maintenance',
+        'launch',
+        'resume',
+        'stop',
+        'handoff',
+        'retire',
+        'drain',
+        'release-drain'
+      ].includes(message.command)
     )
       throw Error('Invalid host request.');
     if (message.command === 'status') {
@@ -206,7 +218,43 @@ export class OwnedGuardian {
     if (this.busy) throw Error('Host maintenance is already running.');
     this.busy = true;
     try {
+      if (message.command === 'drain' || message.command === 'release-drain') {
+        if (
+          typeof message.barrierId !== 'string' ||
+          message.barrierId.length !== 36 ||
+          !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(message.barrierId)
+        )
+          throw Error('A writer barrier identity is required.');
+        const current = await this.inspectWeb();
+        if (
+          !current.alive ||
+          !current.owned ||
+          current.record.pid !== message.webPid ||
+          current.record.creation !== message.webCreation ||
+          current.record.payloadId !== message.payloadId
+        )
+          throw Error('The owned web identity changed before writer control.');
+        const acquiring = message.command === 'drain';
+        const web = await this.webControl(acquiring ? 'drain/acquire' : 'drain/release', {
+          barrierId: message.barrierId
+        });
+        if (
+          web.writerBarrierVersion !== 1 ||
+          web.writerBarrier?.id !== message.barrierId ||
+          web.writerBarrier?.state !== (acquiring ? 'held' : 'idle')
+        )
+          throw Error('The owned web did not confirm its writer barrier.');
+        return acquiring ? { drained: true, web } : { released: true, web };
+      }
       if (message.command === 'retire') {
+        if (
+          typeof message.payloadId !== 'string' ||
+          !/^[a-zA-Z0-9][a-zA-Z0-9.-]{0,100}$/.test(message.payloadId)
+        )
+          throw Error('An exact payload retirement target is required.');
+        const current = await this.inspectWeb();
+        if (current.alive && current.record.payloadId !== message.payloadId)
+          throw Error('The requested payload is not the current web process.');
         await this.stopWeb();
         return { retired: true };
       }

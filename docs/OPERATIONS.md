@@ -162,6 +162,8 @@ Receipt logs compact automatically after 4 MiB when enough superseded records ex
 
 Queue refusal receipts with `queue-validation-before-dispatch` require a reader that supports that rejection kind. Older builds refuse these records. Keep a compatible build when restoring or considering rollback; do not delete, downgrade or rewrite receipts to make an older build start. This is separate from the encryption format.
 
+Versioned setup checks the selected build's actual reader before switching code and checks again after delivery writers settle. If rollback is refused, keep the current build and protected state for reconciliation. A loaded host without reversible writer controls is left running; stop the managed app through its normal Stop control before retrying an offline update. See [installation lifecycle](INSTALLATION-LIFECYCLE.md). This does not migrate a legacy installation layout.
+
 Use the supported backup route below for a consistent snapshot of Bridge-owned state, rather than copying files while its writers are active. Protect snapshots as sensitive data and test restoration in isolation before trusting them. Reconcile schedules and receipts together against actual native history; stale snapshots can omit knowledge of completed work. Do not start automatic delivery from an old backup without that review.
 
 ### Cancelled image uploads

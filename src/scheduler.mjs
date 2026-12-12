@@ -180,7 +180,15 @@ export class MessageScheduler extends EventEmitter {
       else if (job.mode === 'steer') next = Math.min(next,due + STEER_GRACE_MS + 1);
     }
     if (!Number.isFinite(next)) return;
-    this.timer = setTimeout(() => this.tick().then(() => this.arm(),error => this.emit('fault',error)),
+    const generation = this.generation;
+    this.timer = setTimeout(() => {
+      // Clearing a timer cannot retract a callback already queued by the host.
+      // A retired wakeup must not regain authority after Stop and restart.
+      if (!this.started || generation !== this.generation) return;
+      return this.tick().then(() => {
+        if (this.started && generation === this.generation) this.arm();
+      }, error => this.emit('fault',error));
+    },
       Math.max(0,Math.min(next-now,2147483647)));
     this.timer.unref();
   }

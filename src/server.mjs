@@ -38,15 +38,16 @@ import {installProtectedLogging,appendProtectedLog} from './protected-logging.mj
 import {runtimeStorageUsage} from './runtime-storage.mjs';
 import {PhoneAccessPolicy} from './phone-access.mjs';
 import {quiesceWriters} from './lifecycle-quiescence.mjs';
+import {createServerWriterBarrier} from './server-writer-barrier.mjs';
+import {lifecycleState} from './install-files.mjs';
 import {healthDisplay,backendHealth} from './health-report.mjs';
 
 const config = loadConfig();
 // Validate the existing credential pair before any startup writes or sockets.
 const { accessToken, backendToken } = secrets();
-const managedId=process.env.CODEX_BRIDGE_INSTALLATION_ID;
+const managedId=process.env.CODEX_BRIDGE_INSTALLATION_ID,managedRoot=process.env.CODEX_BRIDGE_INSTALLATION_ROOT;
 let hostControlToken=null,lifecycleMaintenance=false;
 if(managedId){
-  const managedRoot=process.env.CODEX_BRIDGE_INSTALLATION_ROOT;
   if(!managedRoot||!/^[a-f0-9-]{36}$/.test(managedId))throw Error('An explicit owned installation identity is required.');
   const record=JSON.parse(fs.readFileSync(path.join(managedRoot,'installation.json'),'utf8'));
   const samePath=(left,right)=>{const a=fs.realpathSync(left),b=fs.realpathSync(right);return process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;};
@@ -138,7 +139,7 @@ if(!restoreBlocked)try {
   scheduler.on('changed', params => publish({ method: 'bridge/schedulesChanged', params }));
   scheduler.on('fault', error => { schedulerError = error.message; scheduler.stop(); console.error('Schedule storage error: ' + error.message); });
 } catch (e) { schedulerError = e.message; console.error('Schedule delivery disabled: ' + e.message); }
-const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,uploadLifecycle,pendingPromptWrites:()=>[...pendingPromptWrites],pendingBackground:()=>[...nativeFallback.pending.values(),...[...browserMutations].filter(operation=>operation!==activeMaintenanceMutation)],onIdle:()=>supervisor?.flush()});
+const maintenance=new StateMaintenance({runtime:RUNTIME,cipher:storageCipher,journal,scheduler,service:()=>service,version,restoreBlocked,uploadLifecycle,isSuspended:()=>lifecycleMaintenance,pendingPromptWrites:()=>[...pendingPromptWrites],pendingBackground:()=>[...nativeFallback.pending.values(),...[...browserMutations].filter(operation=>operation!==activeMaintenanceMutation)],onIdle:()=>supervisor?.flush()});
 // Keep per-chat draft serialization across backend service replacement.
 const bridgeDrafts=new BridgeDrafts({runtime:RUNTIME,cipher:storageCipher,native:new EditorLiveDrafts({mirror:editorDrafts,hosts:()=>editorHosts}),pendingWrites:pendingPromptWrites,isMaintenance:()=>maintenance.busy||lifecycleMaintenance});
 let deviceAttribution;
@@ -149,6 +150,7 @@ if(!restoreBlocked&&scheduler){
 process.once('exit',()=>uploadLifecycle?.stop());
 const automaticMaintenance=new AutomaticMaintenance(maintenance,{enabled:config.automaticBackups!==false});
 if(!restoreBlocked)supervisor=new BridgeSupervisor({runtime:RUNTIME,cipher:storageCipher,service:()=>service,emit:event=>publish(event),isMaintenance:()=>maintenance.busy||lifecycleMaintenance});
+const writerBarrier=createServerWriterBarrier({service:()=>service,scheduler,automaticMaintenance,uploadLifecycle,journal,maintenance,supervisor:()=>supervisor,background:()=>[...nativeFallback.pending.values(),...browserMutations,...pendingPromptWrites],blocked:()=>lifecycleMaintenance,setBlocked:value=>{lifecycleMaintenance=value;},canResume:async()=>!shuttingDown&&!restoreBlocked&&(!managedId||(await lifecycleState(managedRoot)).desired==='running')});
 const phoneAccess=storageCipher?new PhoneAccessPolicy({runtime:RUNTIME,token:accessToken,cipher:storageCipher}):null;
 const stopPhoneAccessWatch=phoneAccess?.watch(()=>{for(const client of clients)client.close?.();});
 const boundary=createBrowserBoundary({config,accessToken,allowedHosts,available:()=>phoneAccess?.available()??true});
@@ -419,8 +421,12 @@ export async function doctorSnapshot(){
 export const server = createBridgeServer({config,accessToken,boundary,installationRoot:ROOT,restoreBlocked,refreshPublicConfig,requireBackend,readImage:(...args)=>service.image(...args),dispatch,clients,threadStreams,streamId,nextRevision,
   localInstallation:managedId?{
     token:hostControlToken,
-    health:async()=>({ok:true,pid:process.pid,role:'web',installationId:managedId,payloadId:path.basename(ROOT),version,backendReady:Boolean(rpc?.ready),nativeConnected:ownerHub.routes.size>0,quiescing:lifecycleMaintenance,restoreReviewRequired:restoreBlocked}),
+    health:async()=>localHealth(),
+    drainStatus:async()=>localHealth(),
+    acquireDrain:async id=>{const held=await writerBarrier.acquire(id);return {...localHealth(),writerBarrier:held};},
+    releaseDrain:async id=>{const released=await writerBarrier.release(id);return {...localHealth(),writerBarrier:released};},
     quiesce:async()=>{
+      shuttingDown=true;
       lifecycleMaintenance=true;
       // This serialized tail remains assigned after resolution. Drain it once;
       // treating it as a pending-set entry would keep shutdown waiting forever.
@@ -435,6 +441,7 @@ export const server = createBridgeServer({config,accessToken,boundary,installati
 const ownerHub=new OwnerHub(server,backendToken,{statusFile:restoreBlocked?undefined:path.join(RUNTIME,'native-owners.json'),cipher:storageCipher});
 ownerHub.on('routeChanged',()=>{scheduler?.arm();attention.invalidate();});
 const editorHosts=new EditorHostHub(server,backendToken,{allowedQueueFiles:editorQueueFiles,serverQueues:config.nativeServerQueue===true,protectedUploads:true,readUpload:id=>readUploadedImage(id,{cipher:storageCipher,allowRemote:false})});
+function localHealth(){return {ok:true,pid:process.pid,role:'web',installationId:managedId,payloadId:path.basename(ROOT),version,backendReady:Boolean(rpc?.ready),nativeConnected:ownerHub.routes.size>0,quiescing:lifecycleMaintenance,restoreReviewRequired:restoreBlocked,writerBarrierVersion:1,writerBarrier:writerBarrier.status()};}
 editorHosts.on('serverQueueObserved',id=>threadStreams.queueChanged(id));
 if(config.nativeServerQueue===true)editorHosts.restoreServerQueues(journal.entries.values());
 ownerHub.on('routeChanged',id=>{if(config.nativeServerQueue===true&&editorHosts.requestedServerQueues.has(id))editorHosts.observeServerQueue(id).catch(()=>{});});
