@@ -90,9 +90,11 @@ export interface RequestEnvelope {
   params: Record<string, any>;
 }
 export interface RequestSnapshot {
+  /** Native-engine owner identity, not an account or a per-connection route revision. */
+  ownerId: string;
   threadIds: string[];
   requestIds: RpcId[];
-  complete?: boolean;
+  complete: boolean;
 }
 export interface AnswerBody {
   threadId?: string;

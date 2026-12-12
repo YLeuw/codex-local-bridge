@@ -118,8 +118,8 @@ test('an incomplete owner snapshot cannot turn a missing callback into a fresh a
   const {rpc,service}=fixture();
   rpc.emit('request',{id:JSON.stringify(['owner','native',0]),method:'item/permissions/requestApproval',params:{threadId:'thread1',permissions:{network:{enabled:true}}}});
   const request=[...service.approvals.values()][0];
-  rpc.emit('requestsSnapshot',{threadIds:['thread1'],requestIds:[],complete:false});
+  rpc.emit('requestsSnapshot',{ownerId:'native',threadIds:['thread1'],requestIds:[],complete:false});
   assert.equal(service.approvals.get(request.id).status,'unverified');
   await assert.rejects(service.answer(request.id,{decision:'accept'}));assert.equal(rpc.sent.length,0);
-  rpc.emit('requestsSnapshot',{threadIds:['thread1'],requestIds:[],complete:true});assert.equal(service.approvals.size,0);
+  rpc.emit('requestsSnapshot',{ownerId:'native',threadIds:['thread1'],requestIds:[],complete:true});assert.equal(service.approvals.size,0);
 });

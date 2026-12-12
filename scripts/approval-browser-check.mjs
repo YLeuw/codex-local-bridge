@@ -111,6 +111,35 @@ try{
   await page.waitForURL('**/?chat=fixture');await page.locator('form.approval').filter({hasText:'Only one chat needs an answer'}).waitFor();
   await page.locator('#back').click();await push();await page.locator('#home-attention').waitFor({state:'visible'});assert.equal(new URL(page.url()).search,'');
   assert.deepEqual(requests.slice(reads),['/api/status']);assert.deepEqual(errors,[]);
+  // Original-engine inventory recovery must re-enable the existing typed card,
+  // not merely change the server status while leaving its fieldset disabled.
+  const scopedQuestionId=JSON.stringify(['owner','fixture-engine',29]);
+  const scopedQuestion={id:scopedQuestionId,method:'item/tool/requestUserInput',params:{threadId:'fixture',turnId:'fixture-turn',itemId:'scoped-question',questions:[{id:'scoped-answer',question:'Original-engine inventory recovery'}]}};
+  rpc.emit('request',scopedQuestion);
+  await page.goto(origin+'/?chat=fixture');
+  const recoveredQuestion=page.locator('form.approval').filter({hasText:'Original-engine inventory recovery'});
+  await recoveredQuestion.waitFor();
+  await recoveredQuestion.locator('textarea').fill('Keep this exact typed answer');
+  await recoveredQuestion.evaluate(node=>window.fixtureScopedQuestion=node);
+  const beforeScopedAnswer=rpc.sent.length;
+  rpc.emit('requestsSnapshot',{ownerId:'fixture-engine',threadIds:['fixture'],requestIds:[],complete:false});
+  await page.waitForFunction(()=>window.fixtureScopedQuestion.querySelector('fieldset.request-controls').disabled);
+  assert.equal(await recoveredQuestion.locator('textarea').inputValue(),'Keep this exact typed answer');
+  assert.equal(await recoveredQuestion.evaluate(node=>node===window.fixtureScopedQuestion),true);
+  assert.equal(rpc.sent.length,beforeScopedAnswer);
+  rpc.emit('request',structuredClone(scopedQuestion));
+  rpc.emit('requestsSnapshot',{ownerId:'fixture-engine',threadIds:['fixture'],requestIds:[scopedQuestionId],complete:true});
+  assert.equal(service.approvalViews('fixture').find(request=>request.params.itemId==='scoped-question')?.status,'pending','Native replay must have restored server answerability before checking the UI');
+  await page.waitForFunction(()=>!window.fixtureScopedQuestion.querySelector('fieldset.request-controls').disabled,{},{timeout:5000});
+  assert.equal(await recoveredQuestion.evaluate(node=>node===window.fixtureScopedQuestion),true);
+  assert.equal(await recoveredQuestion.locator('textarea').inputValue(),'Keep this exact typed answer');
+  assert.equal(rpc.sent.length,beforeScopedAnswer,'Replay must never answer automatically');
+  await recoveredQuestion.getByRole('button',{name:'Send answers'}).click();
+  await recoveredQuestion.waitFor({state:'detached'});
+  assert.equal(rpc.sent.length,beforeScopedAnswer+1);
+  assert.deepEqual(JSON.parse(JSON.stringify(rpc.sent.at(-1))),{id:scopedQuestionId,result:{answers:{'scoped-answer':{answers:['Keep this exact typed answer']}}}});
+  assert.deepEqual(errors,[]);
+  console.log('PASS Same-engine unverified question recovery re-enables the same typed card and sends one explicit answer to its original scoped callback.');
   console.log('PASS Home lists chats needing answers; X dismisses without responding, persists after reload, keeps typed input and remains reversible in both views. One new actionable chat opens automatically; Back stays home.');
   console.log('PASS Permission grants preserve exact native access with turn scope; unknown formats can be declined; command reason and command remain visible.');
   console.log('PASS iPhone 13 Pro UI replies through one encrypted socket, zero HTTP checks, no script injection, and exact backend request IDs.');
