@@ -81,6 +81,73 @@ export function renderComposerAttempts(threadId,attempts,onRetry,blocked,onConfi
   }
 }
 
+export function renderStopAttempts(threadId, attempts, onRetry, recovery = {}) {
+  let panel = byId('unconfirmed-stops');
+  if (!panel) {
+    panel = document.createElement('details');
+    panel.id = 'unconfirmed-stops';
+    panel.className = 'queued-panel';
+    const summary = document.createElement('summary');
+    summary.textContent = 'Unconfirmed Stops';
+    const list = document.createElement('div');
+    list.id = 'unconfirmed-stop-list';
+    panel.append(summary, list);
+    byId('unconfirmed-panel').after(panel);
+  }
+  const list = byId('unconfirmed-stop-list');
+  if (panel.dataset.thread !== String(threadId || '')) {
+    panel.open = false;
+    panel.dataset.thread = String(threadId || '');
+    delete list.dataset.signature;
+  }
+  panel.hidden =
+    !attempts.length && !recovery.error && !recovery.truncated && !recovery.legacyUnknown;
+  const signature = JSON.stringify([
+    attempts.map((attempt) => [attempt.body.requestId, attempt.status]),
+    Boolean(recovery.error),
+    Boolean(recovery.truncated),
+    recovery.legacyUnknown || 0
+  ]);
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  list.replaceChildren();
+  if (recovery.error) {
+    const error = document.createElement('p');
+    error.textContent = 'Saved Stop checks could not load. Original requests are kept.';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'subtle';
+    retry.textContent = 'Retry saved Stop check';
+    retry.onclick = recovery.retry;
+    list.append(error, retry);
+  }
+  if (recovery.truncated || recovery.legacyUnknown) {
+    const limits = document.createElement('p');
+    limits.className = 'muted';
+    limits.textContent = recovery.legacyUnknown
+      ? 'Some older Stops have no recoverable target. Check their status in VS Code before acting again.'
+      : 'Only the most recent saved Stops are shown. Unresolved requests are listed first.';
+    list.append(limits);
+  }
+  for (const attempt of attempts) {
+    const card = document.createElement('article');
+    card.className = 'queued-card';
+    card.dataset.requestId = attempt.body.requestId;
+    const title = document.createElement('h4');
+    title.textContent = attempt.status === 'pending' ? 'Stop · Sending…' : 'Stop · Unconfirmed';
+    const text = document.createElement('p');
+    text.textContent = 'Retry uses the original Stop request.';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'subtle';
+    retry.textContent = 'Retry original Stop';
+    retry.disabled = attempt.status === 'pending';
+    retry.onclick = () => onRetry(attempt.body.requestId);
+    card.append(title, text, retry);
+    list.append(card);
+  }
+}
+
 export function wireComposer(render) {
   byId('followup-preference').onclick=()=>{
     localStorage.setItem('bridge-follow-up',localStorage.getItem('bridge-follow-up')==='steer'?'queue':'steer');

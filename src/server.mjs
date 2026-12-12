@@ -43,6 +43,7 @@ import {lifecycleState} from './install-files.mjs';
 import {healthDisplay,backendHealth} from './health-report.mjs';
 import {ComposerIntents} from './composer-intents.mjs';
 import {ComposerIntentRoutes} from './composer-intent-routes.mjs';
+import {StopRequests} from './stop-requests.mjs';
 
 const config = loadConfig();
 // Validate the existing credential pair before any startup writes or sockets.
@@ -65,12 +66,14 @@ const uploadLifecycle=storageCipher?new UploadLifecycle({runtime:RUNTIME,cipher:
 if(storageCipher)configureUploadStorage(storageCipher,{lifecycle:uploadLifecycle});
 const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 const journal = new Journal(path.join(RUNTIME,restoreBlocked?'guarded-receipts-unused':'receipts.jsonl'),{autoCompact:!restoreBlocked,cipher:storageCipher});
+const stopRequests=new StopRequests({journal});
 const composerIntents=storageCipher?new ComposerIntents({runtime:RUNTIME,cipher:storageCipher}):null;
 const composerIntentRoutes=composerIntents?new ComposerIntentRoutes({store:composerIntents,journal,validateAndPinMedia:async ids=>{
   for(const image of ids)await readUploadedImage(image,{cipher:storageCipher,allowRemote:false});
   uploadLifecycle.pinReferences({attachments:ids});
 },retireDraft:(record,revision)=>bridgeDrafts.retireDelivered(record.threadId,{text:record.delivery.text,attachments:record.delivery.attachments,expectedRevision:revision})}):null;
 journal.on('settled',({operation})=>{if(operation.startsWith('send:'))publish({method:'bridge/composerAttemptsChanged',params:{threadId:operation.slice(5)}});});
+journal.on('settled',({operation})=>{if(operation.startsWith('stop:'))publish({method:'bridge/stopAttemptsChanged',params:{threadId:operation.slice(5)}});});
 const clients = new Set();
 const browserMutations=new Set(),pendingPromptWrites=new Set(),browserMutationContext=Symbol('browserMutation');
 let activeMaintenanceMutation;
@@ -287,6 +290,15 @@ async function dispatchAction(req, method, url, getBody) {
   }
   if (url.pathname === '/api/storage' && method === 'GET') return runtimeStorageUsage(RUNTIME);
   if (url.pathname === '/api/health' && method === 'GET') return doctorSnapshot();
+  const stopRoute=/^\/api\/threads\/([a-zA-Z0-9_-]+)\/(stop|stop-attempts)$/.exec(url.pathname);
+  if(stopRoute){
+    const threadId=stopRoute[1];
+    if(method==='GET'&&stopRoute[2]==='stop-attempts')return stopRequests.list(threadId);
+    if(method==='POST'&&stopRoute[2]==='stop'){
+      const body=await getBody();
+      return stopRequests.execute(threadId,body,original=>{requireBackend();return service.stop(threadId,original.turnId);},clientSurface(req));
+    }
+  }
   const composerRoute=/^\/api\/threads\/([a-zA-Z0-9_-]+)\/composer-attempts(\/ack)?$/.exec(url.pathname);
   if(composerRoute&&composerIntentRoutes){
     const threadId=composerRoute[1];
@@ -398,7 +410,6 @@ async function dispatchAction(req, method, url, getBody) {
     else if (match?.[2] === 'settings') {operation='settings:'+match[1];action=()=>('model' in b||'effort' in b)?service.setModelSettings(match[1],b):service.setPlanMode(match[1],b.planMode);}
     else if (match?.[2] === 'implement-plan') {operation='implement-plan:'+match[1];action=()=>service.implementPlan(match[1],b);}
     else if (match?.[2] === 'archive') {operation='archive:'+match[1];action=()=>service.archive(match[1]);}
-    else if (match?.[2] === 'stop') { operation = `stop:${match[1]}`; action = () => service.stop(match[1], b.turnId); }
     else if (match?.[2] === 'resume-goal') { operation = `resume-goal:${match[1]}`; action = () => service.resumeGoal(match[1]); }
     else if (match?.[2] === 'attach') { operation = `attach:${match[1]}`; action = async () => { await service.attach(match[1]); return { threadId: match[1], status: 'attached' }; }; }
     else {

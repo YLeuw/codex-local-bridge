@@ -5,9 +5,7 @@
     "noEmit": true,
     "module": "NodeNext",
     "target": "ES2022",
-    "types": [
-      "node"
-    ],
+    "types": ["node"],
     "skipLibCheck": true,
     "strict": true
   },
@@ -18,6 +16,9 @@
     "test/types/queue-dispatch.ts",
     "test/types/composer-attempts.ts",
     "test/types/composer-draft-delivery.ts",
-    "src/queue-controls.mjs"
+    "src/queue-controls.mjs",
+    "public/stop-attempts.js",
+    "src/stop-requests.mjs",
+    "test/types/stop-contracts.ts"
   ]
 }

@@ -6,6 +6,7 @@ import {pruneWebBuilds,createBuildLease} from './web-build-retention.mjs';
 export const assets={
   '/queue-attempts.js':['queue-attempts.js','text/javascript'],
   '/composer-attempts.js':['composer-attempts.js','text/javascript'],
+  '/stop-attempts.js':['stop-attempts.js','text/javascript'],
   '/media-url.js':['media-url.js','text/javascript'],
   '/startup.js':['startup.js','text/javascript'],
   '/model-controls.js':['model-controls.js','text/javascript'],

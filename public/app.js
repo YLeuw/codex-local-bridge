@@ -18,8 +18,9 @@ import { PendingRequestsView } from './requests.js';
 import { QueuedMessagesView, displayUserText } from './queue.js';
 import { QueueActionAttempts } from './queue-attempts.js';
 import { ComposerAttempts } from './composer-attempts.js';
+import { StopAttempts } from './stop-attempts.js';
 import { validMediaId, threadMediaUrl } from './media-url.js';
-import { closeComposerOptions, renderComposer, renderComposerAttempts, wireComposer, wireUsage } from './composer.js';
+import { closeComposerOptions, renderComposer, renderComposerAttempts, renderStopAttempts, wireComposer, wireUsage } from './composer.js';
 
 const $ = id => document.getElementById(id);
 let state = { threadId: null, detail: null, threads: [], nextCursor: null, status: null, historyCursor: null };
@@ -33,7 +34,6 @@ const live = new LiveState(items);
 const renderedItems = new Map();
 let streamConnected = false;
 let booting=false,initialized=false,pairToken=null,pendingBuild=false,updating=false;
-let stopping=null;
 let pushedQueue=null;
 let listTimer;
 let olderBacklog=[];
@@ -47,6 +47,8 @@ let scheduleJobs = [], allScheduleJobs = [];
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const id = () => crypto.randomUUID ? crypto.randomUUID() : 'web_' + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 const composerAttempts=new ComposerAttempts(id);
+const stopAttempts=new StopAttempts(id);
+const stopRecoveries=new Map(),stopRecoveryErrors=new Set(),stopRecoveryAgain=new Set(),stopRecoveryLimits=new Map(),stopRecoveryReady=new Set(),stopChecks=new Map();
 const preparedComposerAttempts=new WeakMap(),composerRecoveries=new Map(),composerRecoveryErrors=new Set(),composerRecoveryAgain=new Set();
 let dismissals=new RequestDismissals();
 const homeAttention=new HomeAttention($('home-attention'),{dismissals,open:openThread,changed:()=>{homeAttention.render(!state.threadId);renderApprovals();renderHeader();}});
@@ -334,10 +336,16 @@ function renderHeader() {
   $('native-review').hidden = !review;
   renderSessionControls(d);
   modelControls.render(d);
-  const composerBusy=busy||Boolean(composerAttempts.pendingFor(state.threadId))||composerRecoveries.has(state.threadId)||composerRecoveryErrors.has(state.threadId);
-  const stoppingHere=Boolean(stopping&&stopping.threadId===state.threadId&&stopping.turnId===(d?.activeTurn?.id||null));
+  const checkingStop=[...stopChecks.values()].some(target=>target.threadId===state.threadId);
+  const composerBusy=busy||checkingStop||Boolean(composerAttempts.pendingFor(state.threadId))||composerRecoveries.has(state.threadId)||composerRecoveryErrors.has(state.threadId);
+  const stopTarget=d?.activeTurn?.id||null;
+  const stoppingHere=checkingStop||Boolean(stopAttempts.pendingFor(state.threadId,stopTarget));
   renderComposer(d,composerBusy,stoppingHere,(text,mode)=>composerAttempts.find(state.threadId,text,attachments.ids(),mode));
   renderComposerAttempts(state.threadId,composerAttempts.forThread(state.threadId),retryComposerMessage,composerBusy||Boolean(review),confirmComposerMessage,{error:composerRecoveryErrors.has(state.threadId),retry:()=>recoverComposerMessages(state.threadId,composerDrafts.current)});
+  const originalStop=stopAttempts.find(state.threadId,stopTarget);
+  if(originalStop?.status==='unknown'&&!$('stop').hidden){$('stop').setAttribute('aria-label','Retry original Stop');$('stop').title='Retry original Stop';}
+  if(checkingStop&&!stopAttempts.pendingFor(state.threadId,stopTarget)){$('stop').setAttribute('aria-label','Checking saved Stops…');$('stop').title='Checking saved Stops…';}
+  renderStopAttempts(state.threadId,stopAttempts.forThread(state.threadId).filter(attempt=>attempt!==originalStop||$('stop').hidden),retryStop,{error:stopRecoveryErrors.has(state.threadId),...stopRecoveryLimits.get(state.threadId),retry:()=>recoverStops(state.threadId)});
   if (!d) { $('stop').hidden = true; $('resume-goal').hidden = true; $('native-draft').hidden = true; return; }
   $('chat-title').textContent = d.thread.name || d.thread.preview || 'Local chat';
   $('workspace-label').textContent = d.thread.cwd;
@@ -394,7 +402,7 @@ function applyDetail(data, earlier = false) {
   live.orderSaved();
   if (!earlier && (data.revision || 0) >= live.turnRevision) state.detail = data;
   else if (!state.detail) state.detail = data;
-  if(firstView){const draft=composerDrafts.open(state.threadId);recoverComposerMessages(state.threadId,composerDrafts.current,draft);supervisorUI.open();}
+  if(firstView){const draft=composerDrafts.open(state.threadId);recoverComposerMessages(state.threadId,composerDrafts.current,draft);refreshStopReceipts(state.threadId);supervisorUI.open();}
   $('older').hidden = !state.historyCursor&&!olderBacklog.length;
   renderHeader(); if (!data.partialItems || entries.length) renderMessages(earlier); if (firstView) $('messages').scrollTop = $('messages').scrollHeight; renderApprovals(); queuedMessages.render({...state.detail,items:[...items.values()]});
 }
@@ -594,17 +602,131 @@ async function deliverComposerMessage(attempt){
 }
 wireComposer(renderHeader);
 wireUsage(api);
-$('stop').onclick = async () => {
-  if (!state.detail?.controlled || (!state.detail.activeTurn && state.detail.goal?.status !== 'active')) return;
-  const target = {threadId:state.threadId,turnId:state.detail.activeTurn?.id || null};
-  if (stopping?.threadId === target.threadId && stopping?.turnId === target.turnId) return;
-  stopping = target; renderHeader();
+async function recoverStops(threadId) {
+  if (!threadId) return;
+
+  if (stopRecoveries.has(threadId)) return stopRecoveries.get(threadId);
+
+  const loading = Promise.resolve()
+    .then(async () => {
+      let failure;
+
+      do {
+        stopRecoveryAgain.delete(threadId);
+
+        try {
+          const saved = await api(
+            '/api/threads/' + encodeURIComponent(threadId) + '/stop-attempts'
+          );
+
+          stopAttempts.recover(threadId, saved.data);
+
+          stopRecoveryLimits.set(threadId, {
+            truncated: Boolean(saved.truncated),
+            legacyUnknown: Number(saved.legacyUnknown) || 0
+          });
+
+          failure = null;
+        } catch (error) {
+          failure = error;
+        }
+      } while (stopRecoveryAgain.has(threadId));
+
+      if (failure) throw failure;
+
+      stopRecoveryErrors.delete(threadId);
+      stopRecoveryReady.add(threadId);
+    })
+    .catch(() => {
+      stopRecoveryErrors.add(threadId);
+      stopRecoveryReady.delete(threadId);
+    })
+
+    .finally(() => {
+      if (stopRecoveries.get(threadId) === loading) stopRecoveries.delete(threadId);
+      renderHeader();
+    });
+
+  stopRecoveries.set(threadId, loading);
+  return loading;
+}
+
+function refreshStopReceipts(threadId) {
+  if (!threadId) return;
+
+  stopRecoveryReady.delete(threadId);
+
+  if (stopRecoveries.has(threadId)) stopRecoveryAgain.add(threadId);
+
+  return recoverStops(threadId);
+}
+
+async function retryStop(requestId) {
+  const attempt = stopAttempts.retry(requestId);
+
+  if (attempt) await deliverStop(attempt);
+}
+
+async function deliverStop(attempt) {
+  renderHeader();
+
   try {
-    await api('/api/threads/'+target.threadId+'/stop',{requestId:id(),turnId:target.turnId});
-    if (state.threadId === target.threadId && state.detail?.activeTurn?.id === target.turnId) notice('Stop requested.');
-  } catch (e) { notice(e.message,true); }
-  finally { if (stopping === target) stopping=null; renderHeader(); }
+    await api(attempt.path, attempt.body);
+
+    stopAttempts.success(attempt);
+
+    if (state.threadId === attempt.threadId) notice('Stop requested.');
+  } catch (error) {
+    stopAttempts.failure(attempt);
+
+    if (state.threadId === attempt.threadId) notice(error.message, true);
+  } finally {
+    renderHeader();
+  }
+}
+
+$('stop').onclick = async () => {
+  if (
+    !state.detail?.controlled ||
+    (!state.detail.activeTurn && state.detail.goal?.status !== 'active')
+  )
+    return;
+
+  const target = { threadId: state.threadId, turnId: state.detail.activeTurn?.id || null };
+
+  const key = JSON.stringify([target.threadId, target.turnId]);
+
+  if (stopChecks.has(key) || stopAttempts.pendingFor(target.threadId, target.turnId)) return;
+
+  stopChecks.set(key, target);
+  renderHeader();
+
+  try {
+    if (
+      !stopAttempts.find(target.threadId, target.turnId) &&
+      !stopRecoveryReady.has(target.threadId)
+    )
+      await recoverStops(target.threadId);
+
+    if (
+      !stopAttempts.find(target.threadId, target.turnId) &&
+      !stopRecoveryReady.has(target.threadId)
+    )
+      throw Error(
+        'Saved Stop checks could not load. The original request is kept; retry the check before stopping again.'
+      );
+
+    const attempt = stopAttempts.begin(target.threadId, target.turnId);
+
+    if (attempt) await deliverStop(attempt);
+  } catch (error) {
+    if (state.threadId === target.threadId) notice(error.message, true);
+  } finally {
+    if (stopChecks.get(key) === target) stopChecks.delete(key);
+    renderHeader();
+  }
 };
+
 $('resume-goal').onclick = async () => {
   if (busy) return; busy = true; renderHeader();
   try {
@@ -808,6 +930,7 @@ function listChanged() {
 function receiveEvent(m) {
   if (state.phoneAccessDisabled) return;
   const p = m.params || {};
+  if(m.method==='bridge/stopAttemptsChanged'){if(p.threadId===state.threadId)refreshStopReceipts(p.threadId);return;}
   if(m.method==='bridge/composerAttemptsChanged'){if(p.threadId===state.threadId){if(composerRecoveries.has(p.threadId))composerRecoveryAgain.add(p.threadId);recoverComposerMessages(p.threadId,composerDrafts.current);}return;}
   if(m.method==='bridge/devicesChanged'){
     if(p.deviceId===deviceIdentity.current?.id){deviceIdentity.invalidate();deviceIdentity.ensure().catch(error=>notice(error.message,true));}
@@ -820,6 +943,7 @@ function receiveEvent(m) {
   if(m.method==='bridge/ownerChanged'){staleThreadStatuses(p.threadId);if(p.threadId===state.threadId){streamConnected=false;renderHeader();}listChanged();return;}
   if (m.method === 'bridge/schedulesChanged') { refreshSchedules().catch(() => {}); return; }
   if (m.method === 'bridge/connected') {
+    refreshStopReceipts(state.threadId);
     refreshStatus().then(() => Promise.all([refreshVisibleThreads(),refreshSchedules(),refreshAttention()])).catch(() => {}); return;
   }
   if (m.method === 'bridge/disconnected' || m.method === 'bridge/streamError') {
@@ -869,7 +993,7 @@ function startFallback() {
   fallback?.close();
   const source = fallback = new EventSource('/api/events'+(state.threadId ? '?threadId='+encodeURIComponent(state.threadId) : ''));
   source.onmessage = ({data}) => { if (source === fallback) receiveEvent(JSON.parse(data)); };
-  source.onopen = () => { if (source === fallback) { streamConnected = true; renderHeader(); refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {});refreshAttention(); } };
+  source.onopen = () => { if (source === fallback) { streamConnected = true; renderHeader(); refreshStopReceipts(state.threadId);refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {});refreshAttention(); } };
   source.onerror = () => { if (source === fallback) { closeTransport(); connectionLost(); } };
 }
 function connectEvents() {
@@ -881,6 +1005,7 @@ function connectEvents() {
   const transport = socket = new LiveSocket(receiveEvent,() => {
     if (state.phoneAccessDisabled || socket !== transport) return;
     opened = true; streamConnected = true; renderHeader(); subscribe();
+    refreshStopReceipts(state.threadId);
     refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {});refreshAttention();
   },() => {
     if (socket !== transport) return;
