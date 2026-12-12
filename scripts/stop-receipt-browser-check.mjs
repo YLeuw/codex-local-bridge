@@ -416,7 +416,9 @@ try {
       }
       if (scenario === 'changed-target-retained' || scenario === 'new-stop-control') {
         target = 'replacement-A-turn';
+        threads[0].name = 'Synthetic A replacement';
         await push();
+        await page.getByRole('heading', { name: 'Synthetic A replacement', exact: true }).waitFor();
       }
       if (scenario === 'changed-target-retained') {
         const retry = page.getByRole('button', { name: /retry original stop/i });

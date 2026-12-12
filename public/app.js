@@ -20,7 +20,7 @@ import { QueueActionAttempts } from './queue-attempts.js';
 import { ComposerAttempts } from './composer-attempts.js';
 import { StopAttempts } from './stop-attempts.js';
 import { validMediaId, threadMediaUrl } from './media-url.js';
-import { closeComposerOptions, renderComposer, renderComposerAttempts, renderStopAttempts, wireComposer, wireUsage } from './composer.js';
+import { closeComposerOptions, renderComposer, renderComposerAttempts, renderCurrentStop, renderStopAttempts, wireComposer, wireUsage } from './composer.js';
 
 const $ = id => document.getElementById(id);
 let state = { threadId: null, detail: null, threads: [], nextCursor: null, status: null, historyCursor: null };
@@ -336,16 +336,20 @@ function renderHeader() {
   $('native-review').hidden = !review;
   renderSessionControls(d);
   modelControls.render(d);
-  const checkingStop=[...stopChecks.values()].some(target=>target.threadId===state.threadId);
-  const composerBusy=busy||checkingStop||Boolean(composerAttempts.pendingFor(state.threadId))||composerRecoveries.has(state.threadId)||composerRecoveryErrors.has(state.threadId);
   const stopTarget=d?.activeTurn?.id||null;
+  const stopInChat=[...stopChecks.values()].some(target=>target.threadId===state.threadId);
+  const checkingStop=stopChecks.has(JSON.stringify([state.threadId,stopTarget]));
+  const composerBusy=busy||stopInChat||Boolean(composerAttempts.pendingFor(state.threadId))||composerRecoveries.has(state.threadId)||composerRecoveryErrors.has(state.threadId);
   const stoppingHere=checkingStop||Boolean(stopAttempts.pendingFor(state.threadId,stopTarget));
   renderComposer(d,composerBusy,stoppingHere,(text,mode)=>composerAttempts.find(state.threadId,text,attachments.ids(),mode));
   renderComposerAttempts(state.threadId,composerAttempts.forThread(state.threadId),retryComposerMessage,composerBusy||Boolean(review),confirmComposerMessage,{error:composerRecoveryErrors.has(state.threadId),retry:()=>recoverComposerMessages(state.threadId,composerDrafts.current)});
+  const savedStops=stopAttempts.forThread(state.threadId);
   const originalStop=stopAttempts.find(state.threadId,stopTarget);
-  if(originalStop?.status==='unknown'&&!$('stop').hidden){$('stop').setAttribute('aria-label','Retry original Stop');$('stop').title='Retry original Stop';}
+  if(originalStop?.status==='unknown'&&!stoppingHere&&!$('stop').hidden){$('stop').setAttribute('aria-label','Retry original Stop');$('stop').title='Retry original Stop';}
   if(checkingStop&&!stopAttempts.pendingFor(state.threadId,stopTarget)){$('stop').setAttribute('aria-label','Checking saved Stops…');$('stop').title='Checking saved Stops…';}
-  renderStopAttempts(state.threadId,stopAttempts.forThread(state.threadId).filter(attempt=>attempt!==originalStop||$('stop').hidden),retryStop,{error:stopRecoveryErrors.has(state.threadId),...stopRecoveryLimits.get(state.threadId),retry:()=>recoverStops(state.threadId)});
+  const unconfirmedCurrent=savedStops.some(attempt=>attempt.status==='unknown'&&(attempt.body.turnId??null)===stopTarget);
+  renderCurrentStop(d,unconfirmedCurrent,stoppingHere,()=>requestStop({newIntent:true}));
+  renderStopAttempts(state.threadId,savedStops,retryStop,{error:stopRecoveryErrors.has(state.threadId),...stopRecoveryLimits.get(state.threadId),retry:()=>recoverStops(state.threadId)},requestId=>stopAttempts.canRetry(requestId));
   if (!d) { $('stop').hidden = true; $('resume-goal').hidden = true; $('native-draft').hidden = true; return; }
   $('chat-title').textContent = d.thread.name || d.thread.preview || 'Local chat';
   $('workspace-label').textContent = d.thread.cwd;
@@ -667,7 +671,7 @@ async function retryStop(requestId) {
   if (attempt) await deliverStop(attempt);
 }
 
-async function deliverStop(attempt) {
+async function deliverStop(attempt, { newIntent = false } = {}) {
   renderHeader();
 
   try {
@@ -675,17 +679,42 @@ async function deliverStop(attempt) {
 
     stopAttempts.success(attempt);
 
-    if (state.threadId === attempt.threadId) notice('Stop requested.');
+    if (state.threadId === attempt.threadId) {
+      const currentTarget = state.detail?.activeTurn?.id || null;
+
+      const earlier = (attempt.body.turnId ?? null) !== currentTarget;
+
+      notice(
+        'Stop requested.' +
+          (earlier ? ' It applies to the earlier response.' : '') +
+          (newIntent ? ' Unconfirmed Stops are kept.' : '')
+      );
+    }
   } catch (error) {
     stopAttempts.failure(attempt);
 
-    if (state.threadId === attempt.threadId) notice(error.message, true);
+    if (state.threadId === attempt.threadId) {
+      const currentTarget = state.detail?.activeTurn?.id || null;
+
+      const current =
+        state.detail?.controlled &&
+        (state.detail.activeTurn || state.detail.goal?.status === 'active') &&
+        (attempt.body.turnId ?? null) === currentTarget;
+
+      const hint = current
+        ? ' More actions offers ' +
+          (currentTarget ? 'Stop current response' : 'Pause current goal') +
+          ' separately.'
+        : '';
+
+      notice(error.message + hint, true);
+    }
   } finally {
     renderHeader();
   }
 }
 
-$('stop').onclick = async () => {
+async function requestStop({ newIntent = false } = {}) {
   if (
     !state.detail?.controlled ||
     (!state.detail.activeTurn && state.detail.goal?.status !== 'active')
@@ -694,11 +723,22 @@ $('stop').onclick = async () => {
 
   const target = { threadId: state.threadId, turnId: state.detail.activeTurn?.id || null };
 
+  if (
+    newIntent &&
+    !stopAttempts
+      .forThread(target.threadId)
+      .some(
+        (attempt) => attempt.status === 'unknown' && (attempt.body.turnId ?? null) === target.turnId
+      )
+  )
+    return;
+
   const key = JSON.stringify([target.threadId, target.turnId]);
 
   if (stopChecks.has(key) || stopAttempts.pendingFor(target.threadId, target.turnId)) return;
 
   stopChecks.set(key, target);
+
   renderHeader();
 
   try {
@@ -716,16 +756,21 @@ $('stop').onclick = async () => {
         'Saved Stop checks could not load. The original request is kept; retry the check before stopping again.'
       );
 
-    const attempt = stopAttempts.begin(target.threadId, target.turnId);
+    const attempt = newIntent
+      ? stopAttempts.beginNew(target.threadId, target.turnId)
+      : stopAttempts.begin(target.threadId, target.turnId);
 
-    if (attempt) await deliverStop(attempt);
+    if (attempt) await deliverStop(attempt, { newIntent });
   } catch (error) {
     if (state.threadId === target.threadId) notice(error.message, true);
   } finally {
     if (stopChecks.get(key) === target) stopChecks.delete(key);
+
     renderHeader();
   }
-};
+}
+
+$('stop').onclick = () => requestStop();
 
 $('resume-goal').onclick = async () => {
   if (busy) return; busy = true; renderHeader();

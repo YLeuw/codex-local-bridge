@@ -53,6 +53,14 @@ export class StopAttempts {
     if (this.pendingFor(threadId, turnId)) return null;
     const existing = this.find(threadId, turnId);
     if (existing) return this.retry(existing.body.requestId);
+    return this.beginNew(threadId, turnId);
+  }
+  /** Explicit manual intent; never replace or settle an older unknown Stop.
+   * @param {string} threadId @param {string|null} turnId @returns {StopAttempt|null}
+   */
+  beginNew(threadId, turnId) {
+    if (!validThread(threadId) || !validTurn(turnId)) throw TypeError('Invalid Stop target.');
+    if (this.pendingFor(threadId, turnId)) return null;
     const requestId = this.requestId();
     if (!validRequest(requestId) || this.#requests.has(requestId) || this.#settled.has(requestId))
       throw TypeError('A unique Stop request ID is required.');
@@ -61,10 +69,17 @@ export class StopAttempts {
   /** @param {string} requestId @returns {StopAttempt|null} */
   retry(requestId) {
     const attempt = this.#requests.get(requestId);
-    if (!attempt || this.pendingFor(attempt.threadId, attempt.body.turnId)) return null;
+    if (!attempt || !this.canRetry(requestId)) return null;
     attempt.status = 'pending';
     this.#pending.set(targetKey(attempt.threadId, attempt.body.turnId), attempt);
     return attempt;
+  }
+  /** @param {string} requestId @returns {boolean} */
+  canRetry(requestId) {
+    const attempt = this.#requests.get(requestId);
+    return Boolean(
+      attempt?.status === 'unknown' && !this.pendingFor(attempt.threadId, attempt.body.turnId)
+    );
   }
   /** @param {string} threadId @param {string|null|undefined} turnId */
   find(threadId, turnId) {

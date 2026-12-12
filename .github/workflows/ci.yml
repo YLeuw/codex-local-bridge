@@ -64,6 +64,7 @@ jobs:
       - run: node scripts/composer-prepare-browser-check.mjs
       - run: node scripts/composer-draft-retirement-browser-check.mjs
       - run: node scripts/stop-receipt-browser-check.mjs
+      - run: node scripts/stop-new-intent-browser-check.mjs
       - run: node scripts/stop-fallback-browser-check.mjs
       - run: node scripts/native-review-lifetime-browser-check.mjs
       - run: node scripts/media-route-browser-check.mjs
