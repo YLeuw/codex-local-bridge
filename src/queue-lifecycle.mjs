@@ -20,7 +20,7 @@ export class QueueLifecycle extends EventEmitter {
     this.acceptedQueueThreads = new Set();
     /** @type {Map<string,Promise<unknown>>} */
     this.queueOperations = new Map();
-    /** @type {Map<string,{timer:ReturnType<typeof setTimeout>,queuedId:string}>} */
+    /** @type {Map<string,{timer:ReturnType<typeof setTimeout>,queuedId:string,ownerEpoch?:string|number}>} */
     this.queueTimers = new Map();
     this.queueIdleMs = ports.queueIdleMs;
     /** @type {Set<string>} */
@@ -127,14 +127,24 @@ export class QueueLifecycle extends EventEmitter {
 
   /** @param {string} id */
   advanceQueue(id) {
+    const intentVersion = this.queueIntentVersions.get(id) || 0;
+    const ownerEpoch = this.rpc.epochFor?.(id) ?? this.rpc.epoch;
+    const current = () =>
+      this.queueCanAdvance(id) &&
+      (this.queueIntentVersions.get(id) || 0) === intentVersion &&
+      (this.rpc.epochFor?.(id) ?? this.rpc.epoch) === ownerEpoch;
     this.withQueue(id, async () => {
-      if (!this.queueCanAdvance(id)) return;
-      if (await this.activeTurn(id)) {
+      if (!current()) return;
+      const active = await this.activeTurn(id);
+      if (!current()) return;
+      if (active) {
         this.cancelQueueDeadline(id);
         return;
       }
       const { data } = await this.rpc.request('thread/queue/list', { threadId: id, limit: 1 });
-      if (!this.queueCanAdvance(id)) return;
+      // Stop and an explicit later Queue may both happen while a read waits.
+      // A resumed boolean state does not authorize an older read to act again.
+      if (!current()) return;
       if (!data.length) {
         this.waitingQueues.delete(id);
         this.acceptedQueueThreads.delete(id);
@@ -153,17 +163,22 @@ export class QueueLifecycle extends EventEmitter {
         });
         return;
       }
-      if (this.queueTimers.get(id)?.queuedId === data[0].id) return;
+      const deadline = this.queueTimers.get(id);
+      if (deadline?.queuedId === data[0].id && deadline.ownerEpoch === ownerEpoch) return;
       this.cancelQueueDeadline(id);
       // The native consumer gets a full idle minute before the Bridge helps.
       // Atomically start the existing submission so two clients cannot duplicate it.
       const queuedId = data[0].id;
       const timer = setTimeout(() => {
+        if (this.queueTimers.get(id)?.timer !== timer) return;
         this.queueTimers.delete(id);
+        if (!current()) return;
         this.withQueue(id, async () => {
-          if (!this.queueCanAdvance(id) || (await this.activeTurn(id))) return;
+          if (!current()) return;
+          const active = await this.activeTurn(id);
+          if (!current() || active) return;
           const page = await this.rpc.request('thread/queue/list', { threadId: id, limit: 1 });
-          if (!this.queueCanAdvance(id) || page.data[0]?.id !== queuedId) return;
+          if (!current() || page.data[0]?.id !== queuedId) return;
           await this.rpc.request('thread/queue/start', {
             threadId: id,
             queuedSubmissionId: queuedId
@@ -176,7 +191,7 @@ export class QueueLifecycle extends EventEmitter {
         );
       }, this.queueIdleMs);
       timer.unref?.();
-      this.queueTimers.set(id, { timer, queuedId });
+      this.queueTimers.set(id, { timer, queuedId, ownerEpoch });
     }).catch(() => {});
   }
 
@@ -184,8 +199,11 @@ export class QueueLifecycle extends EventEmitter {
   recoverQueues(entries) {
     if (this.queueRecovery) return this.queueRecovery;
     this.recoveringQueues = true;
-    const recovery = this.restoreQueues([...entries]).catch((error) => {
-      for (const id of this.waitingQueues) this.pauseQueue(id);
+    const recoveryVersions = new Map();
+    const recovery = this.restoreQueues([...entries], recoveryVersions).catch((error) => {
+      for (const id of this.waitingQueues)
+        if (recoveryVersions.get(id) === (this.queueIntentVersions.get(id) || 0))
+          this.pauseQueue(id);
       throw error;
     });
     this.queueRecovery = recovery.finally(() => {
@@ -196,8 +214,11 @@ export class QueueLifecycle extends EventEmitter {
     return this.queueRecovery;
   }
 
-  /** @param {import('./lifecycle-contracts.js').QueueReceipt[]} entries */
-  async restoreQueues(entries) {
+  /**
+   * @param {import('./lifecycle-contracts.js').QueueReceipt[]} entries
+   * @param {Map<string,number>} [recoveryVersions]
+   */
+  async restoreQueues(entries, recoveryVersions = new Map()) {
     // A web restart can drop the completion listener while Codex is still
     // running. Only resume observing queues this Bridge previously accepted.
     /** @type {Map<string,{paused:boolean,turnId?:string}>} */
@@ -245,6 +266,10 @@ export class QueueLifecycle extends EventEmitter {
       ids.add(result.queuedId);
       accepted.set(result.threadId, ids);
     }
+    // A broad lookup failure belongs to this recovery attempt, not to an
+    // explicit Queue that arrived while its reads were still outstanding.
+    for (const id of new Set([...this.waitingQueues, ...accepted.keys()]))
+      recoveryVersions.set(id, this.queueIntentVersions.get(id) || 0);
     const nativeFailures = new Set((await this.editorQueue?.failedThreads?.()) || []);
     if (this.disposed) return;
     if (!accepted.size && !nativeFailures.size) return;
@@ -296,6 +321,7 @@ export class QueueLifecycle extends EventEmitter {
           this.advanceQueue(id);
         }
       } catch (error) {
+        if (this.disposed || (this.queueIntentVersions.get(id) || 0) !== intentVersion) return;
         this.pauseQueue(id);
         this.emit('event', {
           method: 'bridge/queueDeferred',
@@ -314,16 +340,19 @@ export class QueueLifecycle extends EventEmitter {
       for (const id of page.data) {
         if (this.disposed) return;
         if (!accepted.has(id) && !nativeFailures.has(id)) continue;
+        const intentVersion = this.queueIntentVersions.get(id) || 0;
         let observeQueue = false;
         if (accepted.has(id)) {
           try {
             const queue = await this.rpc.request('thread/queue/list', { threadId: id, limit: 50 });
             observeQueue = queue.data.some((row) => accepted.get(id)?.has(row.id));
           } catch {
-            this.pauseQueue(id);
+            if (!this.disposed && (this.queueIntentVersions.get(id) || 0) === intentVersion)
+              this.pauseQueue(id);
             continue;
           }
         }
+        if (this.disposed || (this.queueIntentVersions.get(id) || 0) !== intentVersion) continue;
         if (!observeQueue && !nativeFailures.has(id)) continue;
         if (observeQueue) this.acceptedQueueThreads.add(id);
         if (observeQueue && this.config.nativeServerQueue === true)
@@ -338,16 +367,19 @@ export class QueueLifecycle extends EventEmitter {
     for (const id of new Set([...nativeFailures, ...accepted.keys()]))
       if (!inspected.has(id)) {
         if (this.disposed) return;
+        const intentVersion = this.queueIntentVersions.get(id) || 0;
         let observeQueue = false;
         if (accepted.has(id)) {
           try {
             const queue = await this.rpc.request('thread/queue/list', { threadId: id, limit: 50 });
             observeQueue = queue.data.some((row) => accepted.get(id)?.has(row.id));
           } catch {
-            this.pauseQueue(id);
+            if (!this.disposed && (this.queueIntentVersions.get(id) || 0) === intentVersion)
+              this.pauseQueue(id);
             continue;
           }
         }
+        if (this.disposed || (this.queueIntentVersions.get(id) || 0) !== intentVersion) continue;
         if (!observeQueue && !nativeFailures.has(id)) continue;
         // Native-owned queues may be absent from the shared loaded-thread list.
         // Verify their latest turn passively; no new writer is acquired here.

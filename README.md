@@ -1,12 +1,12 @@
 # Codex Phone Control
 
-[![CI](https://github.com/fortnite-bot/codex-local-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/fortnite-bot/codex-local-bridge/actions/workflows/ci.yml)
+[![CI](https://github.com/YLeuw/codex-local-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/YLeuw/codex-local-bridge/actions/workflows/ci.yml)
 
 **Keep working with Codex from your phone.** See what it's doing on your PC, send a follow-up, or stop a response without going back to your desk. VS Code stays your main editor.
 
 Runs on **Windows 10/11 x64**. Open it in your phone's browser through a private Tailscale connection. Your PC must stay on and connected.
 
-**Release scope:** the [Windows installer](https://github.com/fortnite-bot/codex-local-bridge/releases) is unsigned. Fresh-PC, reboot and physical-phone acceptance remain unverified. Read the [1.0 compatibility contract](docs/COMPATIBILITY.md#10-compatibility-contract) for supported versions and candidate native-draft limits. This does not add phone control to the official ChatGPT app.
+**Release scope:** the [Windows installer](https://github.com/YLeuw/codex-local-bridge/releases) is unsigned. Fresh-PC, reboot and physical-phone acceptance remain unverified. Read the [1.0 compatibility contract](docs/COMPATIBILITY.md#10-compatibility-contract) for supported versions and candidate native-draft limits. This does not add phone control to the official ChatGPT app.
 
 ![Codex Phone Control showing a queued message](docs/images/queue-fixture.png)
 
@@ -51,7 +51,7 @@ Your paired phone can instruct Codex and answer its approvals. Keep your pairing
 
 ## Help and development
 
-- [Setup](docs/GETTING-STARTED.md) · [Troubleshooting and upgrades](docs/OPERATIONS.md) · [Report a bug](https://github.com/fortnite-bot/codex-local-bridge/issues)
+- [Setup](docs/GETTING-STARTED.md) · [Troubleshooting and upgrades](docs/OPERATIONS.md) · [Report a bug](https://github.com/YLeuw/codex-local-bridge/issues)
 - [Configuration](docs/CONFIGURATION.md) · [Compatibility](docs/COMPATIBILITY.md) · [Change history](docs/CHANGELOG.md)
 - [Contributing and tests](CONTRIBUTING.md) · [Architecture](docs/ARCHITECTURE.md) · [Security](SECURITY.md)
 - [Release process](docs/RELEASE.md)

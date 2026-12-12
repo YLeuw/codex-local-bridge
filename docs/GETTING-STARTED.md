@@ -6,7 +6,7 @@ Your PC runs Codex; your phone opens a private browser view. The PC must be on, 
 
 Use Windows 10/11 **x64**, with .NET Framework 4.8, standard Microsoft VS Code and the official Codex extension. Open Codex in VS Code and make sure it works. Install Tailscale on the PC and phone and connect both devices to the same tailnet.
 
-The [Windows installer](https://github.com/fortnite-bot/codex-local-bridge/releases) is **unsigned**. Fresh-PC, reboot and physical-phone acceptance remain unverified. Read the selected release notes and [compatibility contract](COMPATIBILITY.md#10-compatibility-contract) before relying on it for unattended work. Packaged setup needs no Git, Node, Python or terminal.
+The [Windows installer](https://github.com/YLeuw/codex-local-bridge/releases) is **unsigned**. Fresh-PC, reboot and physical-phone acceptance remain unverified. Read the selected release notes and [compatibility contract](COMPATIBILITY.md#10-compatibility-contract) before relying on it for unattended work. Packaged setup needs no Git, Node, Python or terminal.
 
 ## Install on the PC
 

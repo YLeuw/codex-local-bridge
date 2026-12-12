@@ -6,11 +6,11 @@
   "description": "Control Codex running on your Windows computer from your phone",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/fortnite-bot/codex-local-bridge.git"
+    "url": "git+https://github.com/YLeuw/codex-local-bridge.git"
   },
-  "homepage": "https://github.com/fortnite-bot/codex-local-bridge#readme",
+  "homepage": "https://github.com/YLeuw/codex-local-bridge#readme",
   "bugs": {
-    "url": "https://github.com/fortnite-bot/codex-local-bridge/issues"
+    "url": "https://github.com/YLeuw/codex-local-bridge/issues"
   },
   "engines": {
     "node": ">=22.13"

@@ -14,7 +14,7 @@ This is the developer/legacy installation route. For the packaged Windows applic
 Open PowerShell and download the project:
 
 ```powershell
-git clone https://github.com/fortnite-bot/codex-local-bridge.git
+git clone https://github.com/YLeuw/codex-local-bridge.git
 cd codex-local-bridge
 npm ci
 ```

@@ -1505,6 +1505,9 @@ export class BridgeService extends EventEmitter {
   async stop(id, turnId) {
     checkId(id);
     if (turnId) checkId(turnId);
+    // The local queue must honor Stop while native ownership/goal reads wait.
+    // Exact turn validation below still prevents interrupting a replacement.
+    this.pauseQueue(id, turnId);
     await this.attach(id);
     const known = this.active.get(id);
     // A native turn notification already supplies the exact interrupt target.
