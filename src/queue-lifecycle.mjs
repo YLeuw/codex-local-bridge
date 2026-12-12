@@ -27,6 +27,8 @@ export class QueueLifecycle extends EventEmitter {
     this.pausedQueues = new Set();
     /** @type {Map<string,string>} */
     this.stoppedQueueTurns = new Map();
+    /** @type {Set<string>} */
+    this.unresolvedStops = new Set();
     /** @type {Map<string,number>} */
     this.queueIntentVersions = new Map();
     /** @type {Promise<void>|null} */
@@ -51,7 +53,12 @@ export class QueueLifecycle extends EventEmitter {
   /** @param {string} id @param {string|undefined} turnId */
   started(id, turnId) {
     this.cancelQueueDeadline(id);
-    if (this.pausedQueues.has(id) && turnId && turnId !== this.stoppedQueueTurns.get(id)) {
+    if (
+      this.pausedQueues.has(id) &&
+      !this.unresolvedStops.has(id) &&
+      turnId &&
+      turnId !== this.stoppedQueueTurns.get(id)
+    ) {
       this.resumeQueue(id);
       if (this.acceptedQueueThreads.has(id)) this.waitingQueues.add(id);
     }
@@ -79,6 +86,7 @@ export class QueueLifecycle extends EventEmitter {
     this.disconnect();
     this.waitingQueues.clear();
     this.acceptedQueueThreads.clear();
+    this.unresolvedStops.clear();
     this.removeAllListeners();
   }
   /** @template T @param {string} id @param {()=>Promise<T>} action @returns {Promise<T>} */
@@ -116,6 +124,7 @@ export class QueueLifecycle extends EventEmitter {
     this.queueIntentVersions.set(id, (this.queueIntentVersions.get(id) || 0) + 1);
     const paused = this.pausedQueues.delete(id);
     this.stoppedQueueTurns.delete(id);
+    this.unresolvedStops.delete(id);
     if (paused) this.emit('event', { method: 'bridge/queueResumed', params: { threadId: id } });
   }
 
@@ -221,10 +230,14 @@ export class QueueLifecycle extends EventEmitter {
   async restoreQueues(entries, recoveryVersions = new Map()) {
     // A web restart can drop the completion listener while Codex is still
     // running. Only resume observing queues this Bridge previously accepted.
-    /** @type {Map<string,{paused:boolean,turnId?:string}>} */
+    /** @type {Map<string,{paused:boolean,turnId?:string,unresolved?:boolean}>} */
     const intents = new Map();
     const ordered = entries
-      .filter((entry) => entry.state === 'complete')
+      .filter(
+        (entry) =>
+          entry.state === 'complete' ||
+          (['pending', 'uncertain'].includes(entry.state) && entry.operation?.startsWith('stop:'))
+      )
       .sort((a, b) =>
         String(a.requestedAt || a.at || '').localeCompare(String(b.requestedAt || b.at || ''))
       );
@@ -235,7 +248,11 @@ export class QueueLifecycle extends EventEmitter {
       if (!match) continue;
       const [, operation, id] = match,
         status = entry.result?.status;
-      if (operation === 'stop' && ['stop_requested', 'goal_paused'].includes(status || ''))
+      if (operation === 'stop' && entry.state !== 'complete')
+        // The Stop may already have reached Codex. Its result/target is not
+        // confirmed, so passive native activity cannot clear this pause.
+        intents.set(id, { paused: true, unresolved: true });
+      else if (operation === 'stop' && ['stop_requested', 'goal_paused'].includes(status || ''))
         intents.set(id, { paused: true, turnId: entry.result?.turnId });
       else if (
         intents.has(id) &&
@@ -246,8 +263,11 @@ export class QueueLifecycle extends EventEmitter {
         intents.set(id, { ...intents.get(id), paused: false });
     }
     for (const [id, intent] of intents)
-      if (intent.paused) this.pauseQueue(id, intent.turnId);
-      else this.resumeQueue(id);
+      if (intent.paused) {
+        if (intent.unresolved) this.unresolvedStops.add(id);
+        else this.unresolvedStops.delete(id);
+        this.pauseQueue(id, intent.turnId);
+      } else this.resumeQueue(id);
     /** @type {Map<string,Set<string>>} */
     const accepted = new Map();
     for (const { state, result } of entries) {
@@ -303,7 +323,7 @@ export class QueueLifecycle extends EventEmitter {
           intent = intents.get(id),
           explicitResume =
             intent?.paused === false &&
-            intent.turnId === latest?.id &&
+            (intent.unresolved || intent.turnId === latest?.id) &&
             latest?.status === 'interrupted';
         if (latest && !['completed', 'inProgress'].includes(latest.status) && !explicitResume) {
           this.pauseQueue(id, latest.id);

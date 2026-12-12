@@ -59,6 +59,7 @@ export class Journal extends EventEmitter {
     this.cipher = cipher;
     this.inflight = new Map();
     this.writing = Promise.resolve();
+    this.writeFailure = null;
     this.compactAfterBytes = compactAfterBytes;
     this.autoCompact = autoCompact;
     Object.assign(this, readReceiptFile(file, { cipher }));
@@ -69,18 +70,21 @@ export class Journal extends EventEmitter {
   maybeCompact() {
     if (
       this.autoCompact &&
+      !this.writeFailure &&
       this.bytes >= this.compactAfterBytes &&
       this.records > this.entries.size * 1.5 + 100
     ) {
       this.compact().catch(() => {
-        this.maintenanceError =
-          'Receipt compaction failed; delivery identities remain retained. Check storage access and disk space.';
+        if (!this.writeFailure)
+          this.maintenanceError =
+            'Receipt compaction failed; delivery identities remain retained. Check storage access and disk space.';
       });
     }
   }
   compact() {
     if (this.compacting) return this.compacting;
     const task = this.writing.then(async () => {
+      this.assertWritable();
       const current = readReceiptFile(this.file, { cipher: this.cipher });
       if (JSON.stringify([...current.entries]) !== JSON.stringify([...this.entries]))
         throw Error('Receipt storage changed outside its writer; compaction refused.');
@@ -102,9 +106,25 @@ export class Journal extends EventEmitter {
     this.writing = this.compacting.catch(() => {});
     return this.compacting;
   }
+  assertWritable() {
+    if (this.writeFailure) throw this.writeFailure;
+  }
+  failWrite(cause) {
+    if (!this.writeFailure) {
+      this.writeFailure = new HttpError(
+        503,
+        'Receipt storage could not be saved. Delivery may be incomplete. Further actions are blocked; check the original chat and reconcile receipt storage before retrying.',
+        'delivery_unknown'
+      );
+      this.writeFailure.cause = cause;
+      this.maintenanceError = this.writeFailure.message;
+    }
+    return this.writeFailure;
+  }
   append(e) {
     // Keep on-disk ordering and crash durability without blocking WebSocket I/O.
     const write = this.writing.then(async () => {
+      this.assertWritable();
       let line = (this.trailingNewline ? '' : '\n') + JSON.stringify(e) + '\n',
         tail;
       if (this.cipher) {
@@ -117,7 +137,14 @@ export class Journal extends EventEmitter {
         line = Buffer.concat([...(this.bytes === 0 ? [journalMagic] : []), length, record]);
         tail = receiptHash(record);
       }
-      await fs.promises.appendFile(this.file, line, { mode: 0o600, flush: true });
+      try {
+        await fs.promises.appendFile(this.file, line, { mode: 0o600, flush: true });
+      } catch (cause) {
+        // A rejected append may have written some or all bytes before its flush
+        // failed. Our index/hash tail is no longer authoritative. Keep the
+        // original bytes and stop this writer, including already queued writes.
+        throw this.failWrite(cause);
+      }
       this.entries.set(e.id, e);
       this.trailingNewline = true;
       this.records++;
@@ -166,6 +193,7 @@ export class Journal extends EventEmitter {
         ...(client ? { client } : {})
       });
       try {
+        this.assertWritable();
         const result = await action();
         await this.append({
           id,
