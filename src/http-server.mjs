@@ -178,7 +178,7 @@ export function createBridgeServer({
         if (
           !loopback(req) ||
           !['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname) ||
-          req.headers.origin ||
+          req.headers.origin !== undefined ||
           Object.keys(req.headers).some(
             (key) => key.startsWith('x-forwarded-') || key === 'forwarded'
           ) ||
