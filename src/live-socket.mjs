@@ -34,7 +34,13 @@ export function installLiveSocket(server,{validate,authorized,clients,threadStre
       if (ws.readyState !== WebSocket.OPEN) return;
       if (ws.bufferedAmount > 4*1024*1024) { ws.terminate(); return; }
       if(channel){
-        if(channel.ready)channel.seal(frame).then(data=>{if(ws.readyState===WebSocket.OPEN)ws.send(data);}).catch(()=>ws.close(1008,'Channel error'));
+        if(channel.ready)channel.seal(frame).then(data=>{
+          if(ws.readyState!==WebSocket.OPEN)return;
+          // Encryption is asynchronous: earlier writes can fill the socket
+          // after admission. Allow one large frame, then force resynchronization.
+          if(ws.bufferedAmount>4*1024*1024){ws.close(1013,'Live stream pressure');return;}
+          ws.send(data);
+        }).catch(()=>ws.close(1008,'Channel error'));
       } else ws.send(ws.protocol === protocol ? encodeFrame(frame) : JSON.stringify(frame));
     };
     let savedHead, savedFields, patches=false;

@@ -2,6 +2,12 @@
 
 Use this guide to diagnose a local installation, update it safely, manage its data, or remove phone access.
 
+## Connection pressure during heavy output
+
+An overloaded phone connection can close and reconnect to refresh its view. Closing that connection does not stop local Codex work. An uncertain control is not automatically repeated; reconcile its original receipt before deciding whether to send another action.
+
+Encrypted channels admit at most 64 outstanding encryptions and 32 MiB of serialized plaintext, including the active encryption. A supported 16 MiB image still fits. These limits do not describe total process memory: serialization, ciphertext and socket buffers have separate lifetimes. The phone server also checks socket pressure immediately before writing encrypted output, allowing one large record before closing an overloaded connection.
+
 ## Planning and safety reviews
 
 Choose **Plan mode** from the composer's **+** menu to research and prepare before implementation. The Plan chip turns the mode off. A completed current plan offers **Yes, implement this plan**; this starts a normal turn with “Please implement the plan.” You can instead describe changes in the composer. New-chat setup also offers Plan mode.
