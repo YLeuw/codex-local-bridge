@@ -13,7 +13,7 @@ export function closeComposerOptions() {
   more.setAttribute('aria-expanded', 'false');
 }
 
-export function renderComposer(detail, busy, stopping) {
+export function renderComposer(detail, busy, stopping, retryFor=()=>null) {
   const draft = Boolean(field.value.trim() || Number(form.dataset.imageCount));
   const review = Boolean(nativeReview(detail?.turns, detail?.reviewRequired));
   busy ||= form.dataset.uploading==='true';
@@ -24,18 +24,22 @@ export function renderComposer(detail, busy, stopping) {
   const steerFirst = canSteer && localStorage.getItem('bridge-follow-up') === 'steer';
   const resume = detail?.controlled && !active && !draft && !canStop && detail.turns?.[0]?.status === 'interrupted';
   const primary = resume ? 'resume' : queue ? steerFirst ? 'steer' : 'queue' : 'start';
-  const label = {resume:'Resume',queue:'Queue message',steer:'Steer',start:'Send message'}[primary];
+  const original=retryFor(resume?'Continue.':field.value,primary==='resume'?'start':primary);
+  const retry=original?.status==='unknown'?original:null;
+  const label = retry?'Retry original '+({queue:'Queue',steer:'Steer',start:'send'})[retry.body.mode]+' message':{resume:'Resume',queue:'Queue message',steer:'Steer',start:'Send message'}[primary];
   const touch=matchMedia('(pointer:coarse)').matches;
   send.hidden = canStop && (!draft || busy);
   send.disabled = review || !detail || busy || (!draft && !resume);
-  send.dataset.action = primary;
-  send.value = primary;
+  send.dataset.action = retry?retry.body.mode:primary;
+  send.value = retry?'retry:'+retry.body.requestId:primary;
   send.setAttribute('aria-label', label);
   send.title = label + (touch?'':' (Enter)');
-  steer.value = steerFirst ? 'queue' : 'steer';
-  byId('alternate-label').textContent = steerFirst ? 'Queue instead' : 'Steer now';
-  steer.hidden = !canSteer || !draft;
-  steer.disabled = review || !canSteer || !draft || busy;
+  const alternate=steerFirst?'queue':'steer',previous=retryFor(field.value,alternate);
+  const alternateRetry=previous?.status==='unknown'?previous:null;
+  steer.value = alternateRetry?'retry:'+alternateRetry.body.requestId:alternate;
+  byId('alternate-label').textContent = alternateRetry?'Retry original '+(alternate==='steer'?'Steer':'Queue'):steerFirst ? 'Queue instead' : 'Steer now';
+  steer.hidden = (!canSteer&&!alternateRetry) || !draft;
+  steer.disabled = review || (!canSteer&&!alternateRetry) || !draft || busy;
   const preference = byId('followup-preference');
   preference.hidden = !canSteer;
   preference.textContent = steerFirst ? 'Use Queue by default' : 'Use Steer by default';
@@ -52,6 +56,24 @@ export function renderComposer(detail, busy, stopping) {
     ? label+' with Enter. More actions offers the other delivery mode.'
     : queue ? 'Enter queues a follow-up for this chat.' : 'Enter sends. Shift+Enter adds a new line.';
   if (review) byId('delivery-note').textContent = 'Review the flagged findings in the native app before continuing. Your draft is kept here.';
+}
+
+export function renderComposerAttempts(threadId,attempts,onRetry,blocked) {
+  const panel=byId('unconfirmed-panel'),list=byId('unconfirmed-messages');
+  if(!panel||!list)return;
+  if(panel.dataset.thread!==String(threadId||'')){panel.open=false;panel.dataset.thread=String(threadId||'');delete list.dataset.signature;}
+  panel.hidden=!attempts.length;
+  byId('unconfirmed-count').textContent=attempts.length?'('+attempts.length+')':'';
+  const signature=JSON.stringify([attempts.map(attempt=>[attempt.body.requestId,attempt.status]),blocked]);
+  if(list.dataset.signature===signature)return;list.dataset.signature=signature;list.replaceChildren();
+  for(const attempt of attempts){
+    const card=document.createElement('article');card.className='queued-card unconfirmed-card';card.dataset.requestId=attempt.body.requestId;
+    const title=document.createElement('h4');title.textContent=({queue:'Queue',steer:'Steer',start:'Send'})[attempt.body.mode]+' · '+(attempt.status==='pending'?'Sending…':'Unconfirmed');
+    const text=document.createElement('p');text.textContent=attempt.body.text||'[Photo message]';card.append(title,text);
+    if(attempt.body.attachments.length){const photos=document.createElement('p');photos.className='muted';photos.textContent=attempt.body.attachments.length+' photo(s) retained for this message';card.append(photos);}
+    const retry=document.createElement('button');retry.type='button';retry.className='subtle';retry.textContent='Retry original message';retry.disabled=blocked||attempt.status==='pending';
+    retry.onclick=()=>onRetry(attempt.body.requestId);card.append(retry);list.append(card);
+  }
 }
 
 export function wireComposer(render) {

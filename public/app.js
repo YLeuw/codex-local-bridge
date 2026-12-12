@@ -17,7 +17,9 @@ import { LiveState,stableThreadOrder,promptSegment,threadStatusLabel } from './l
 import { PendingRequestsView } from './requests.js';
 import { QueuedMessagesView, displayUserText } from './queue.js';
 import { QueueActionAttempts } from './queue-attempts.js';
-import { closeComposerOptions, renderComposer, wireComposer, wireUsage } from './composer.js';
+import { ComposerAttempts } from './composer-attempts.js';
+import { validMediaId, threadMediaUrl } from './media-url.js';
+import { closeComposerOptions, renderComposer, renderComposerAttempts, wireComposer, wireUsage } from './composer.js';
 
 const $ = id => document.getElementById(id);
 let state = { threadId: null, detail: null, threads: [], nextCursor: null, status: null, historyCursor: null };
@@ -31,7 +33,7 @@ const live = new LiveState(items);
 const renderedItems = new Map();
 let streamConnected = false;
 let booting=false,initialized=false,pairToken=null,pendingBuild=false,updating=false;
-let sendAttempt=null, stopping=null;
+let stopping=null;
 let pushedQueue=null;
 let listTimer;
 let olderBacklog=[];
@@ -44,6 +46,7 @@ let schedulesAgain = false;
 let scheduleJobs = [], allScheduleJobs = [];
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const id = () => crypto.randomUUID ? crypto.randomUUID() : 'web_' + Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+const composerAttempts=new ComposerAttempts(id);
 let dismissals=new RequestDismissals();
 const homeAttention=new HomeAttention($('home-attention'),{dismissals,open:openThread,changed:()=>{homeAttention.render(!state.threadId);renderApprovals();renderHeader();}});
 const pendingRequests = new PendingRequestsView($('approvals'), {
@@ -98,7 +101,7 @@ $('queue-edit-form').onsubmit=e=>{
   if (queueEdit) queueAction('edit',queueEdit.item,queueEdit.detail,$('queue-edit-text').value);
 };
 
-const attachments=imageDrafts({render:renderHeader,notice,changed:()=>composerDrafts.touch(),release:image=>api('/api/uploads/'+image+'/release',{requestId:id()}),upload:uploadImage});
+const attachments=imageDrafts({render:renderHeader,notice,changed:()=>composerDrafts.touch(),release:image=>composerAttempts.references(image)?Promise.resolve():api('/api/uploads/'+image+'/release',{requestId:id()}),upload:uploadImage});
 async function uploadImage(file) {
   requirePhoneAccess();
   const binary=new Uint8Array(await file.arrayBuffer());
@@ -126,12 +129,11 @@ const composerDrafts=new ComposerDrafts({api,notice,onState:renderHeader,
   capture:()=>({text:$('message').value,attachments:attachments.ids().filter(Boolean),images:attachments.snapshot()}),
   restore:value=>{
     $('message').value=value.text||'';
-    attachments.restore(value.images||(value.attachments||[]).map((image,index)=>({id:image,name:'Saved attachment',preview:'/api/threads/'+state.threadId+'/media/draft-'+image+'/0'})));
+    attachments.restore(value.images||(value.attachments||[]).filter(validMediaId).map(image=>({id:image,name:'Saved attachment',preview:threadMediaUrl(state.threadId,'draft-'+image,0)})).filter(image=>image.preview));
     renderHeader();
   }
 });
 $('message').addEventListener('input',()=>composerDrafts.touch());
-$('composer').addEventListener('submit',()=>composerDrafts.touch());
 async function leaveDraft({navigating=false}={}){const form=$('composer'),session=composerDrafts.current;if(navigating)form.inert=true;try{await attachments.whenIdle();if(composerDrafts.current===session)await composerDrafts.leave(id());}finally{if(navigating)form.inert=false;}}
 function requirePhoneAccess() {
   if (!state.phoneAccessDisabled) return;
@@ -278,10 +280,11 @@ function messageNode(item) {
     return node;
   }
   const thread=state.threadId;
-  const media=(row,index)=>'/api/threads/'+thread+'/media/'+row+'/'+index;
+  const media=(row,index)=>threadMediaUrl(thread,row,index);
   if(item.type==='imageView') {
+    const source=media(item.id,0);if(!source)return null;
     const card=el('article','message tool tool-card'),image=el('img');
-    image.alt='Image viewed by Codex';image.loading='lazy';image.src=media(item.id,0);
+    image.alt='Image viewed by Codex';image.loading='lazy';image.src=source;
     const pictures=el('div','tool-images');pictures.append(image);card.append(pictures);return card;
   }
   const card=toolCard(item,rowId=>api('/api/threads/'+thread+'/tools/'+rowId),media);
@@ -330,7 +333,10 @@ function renderHeader() {
   $('native-review').hidden = !review;
   renderSessionControls(d);
   modelControls.render(d);
-  renderComposer(d, busy, Boolean(stopping && stopping.threadId === state.threadId && stopping.turnId === (d?.activeTurn?.id || null)));
+  const composerBusy=busy||Boolean(composerAttempts.pendingFor(state.threadId));
+  const stoppingHere=Boolean(stopping&&stopping.threadId===state.threadId&&stopping.turnId===(d?.activeTurn?.id||null));
+  renderComposer(d,composerBusy,stoppingHere,(text,mode)=>composerAttempts.find(state.threadId,text,attachments.ids(),mode));
+  renderComposerAttempts(state.threadId,composerAttempts.forThread(state.threadId),retryComposerMessage,composerBusy||Boolean(review));
   if (!d) { $('stop').hidden = true; $('resume-goal').hidden = true; $('native-draft').hidden = true; return; }
   $('chat-title').textContent = d.thread.name || d.thread.preview || 'Local chat';
   $('workspace-label').textContent = d.thread.cwd;
@@ -341,7 +347,7 @@ function renderHeader() {
   $('stream-state').textContent = streamConnected ? d.controlled ? 'Live' : 'Live · saved progress' : 'Reconnecting…';
   $('stream-state').classList.toggle('connected', streamConnected);
   $('resume-goal').hidden = !d.controlled || !['paused', 'blocked'].includes(d.goal?.status);
-  $('resume-goal').disabled = busy;
+  $('resume-goal').disabled = composerBusy;
   if (review) {
     $('run-state').textContent = 'Review';
     $('run-state').classList.remove('running');
@@ -447,6 +453,7 @@ async function loadHistory() {
   }
 }
 async function openThread(threadId) {
+  if(!validMediaId(threadId)){notice('This chat link is invalid.',true);return;}
   const opening=++navigation;await leaveDraft({navigating:true});if(opening!==navigation)return;
   childChats.reset();
   for (const section of document.querySelectorAll('#chat details')) section.open = false;
@@ -478,30 +485,40 @@ $('older').onclick = () => loadHistory().catch(e => notice(e.message, true));
 $('more-chats').onclick = () => refreshThreads(true).catch(e => notice(e.message, true));
 $('search').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => refreshThreads().catch(e => notice(e.message, true)), 350); };
 $('composer').addEventListener('submit', async e => {
-  e.preventDefault(); if (busy || !state.threadId || !state.detail) return;
+  e.preventDefault(); if (busy || !state.threadId || !state.detail || composerAttempts.pendingFor(state.threadId) || $('composer').dataset.uploading==='true') return;
   const action=e.submitter?.value || $('queue').value;
+  if(action.startsWith('retry:')){await retryComposerMessage(action.slice(6));return;}
   const text = action==='resume' ? 'Continue.' : $('message').value; if (!text.trim() && !attachments.ids().length) return;
   const deliveryThread=state.threadId;
-  // A missing receipt may coincide with the chat moving from idle to running.
-  // Retrying the same draft must use the original action, turn and receipt ID.
-  if (!sendAttempt || sendAttempt.thread!==deliveryThread || sendAttempt.body.text!==text || JSON.stringify(sendAttempt.body.attachments || [])!==JSON.stringify(attachments.ids())) {
-    const mode=action==='resume'?'start':action;
-    if (mode==='steer' && (!state.detail.controlled || !state.detail.activeTurn)) return;
-    sendAttempt={thread:deliveryThread,body:{requestId:id(),text,mode,attachments:attachments.ids(),...(mode==='steer'?{expectedTurnId:state.detail.activeTurn.id}:{})}};
-  }
-  const {body}=sendAttempt,{mode,requestId}=body;
-  busy = true; renderHeader();
-  try {
-    const result = await api('/api/threads/'+deliveryThread+'/send',body);
-    if(state.threadId!==deliveryThread){sendAttempt=null;notice(result.status==='queued'?'Queued in the previous chat.':'Instruction delivered to the previous chat.');return;}
-    if(result.status==='queued')queuedMessages.accept({id:result.queuedId,input:[{type:'text',text}],clientUserMessageId:requestId,...(result.source==='native'?{source:'editor'}:{})});
-    attachments.clear(body.attachments || []);
-    sendAttempt=null;
-    if ($('message').value === text) $('message').value = '';
-    notice(result.status === 'queued' ? 'Message accepted. It will run when the chat is ready.' : mode === 'steer' ? 'Steer delivered to the running response.' : 'Response started.');
-  } catch (e) { if (!e.network && e.code!=='delivery_unknown') sendAttempt=null; notice(e.message, true); }
-  finally { busy = false; renderHeader(); }
+  const mode=action==='resume'?'start':action;
+  if (mode==='steer' && (!state.detail.controlled || !state.detail.activeTurn)) return;
+  const attempt=composerAttempts.begin({threadId:deliveryThread,text,attachments:attachments.ids(),mode,
+    expectedTurnId:mode==='steer'?state.detail.activeTurn.id:undefined,capture:()=>{
+      composerDrafts.touch();
+      return Object.freeze({session:composerDrafts.current,version:composerDrafts.current?.changeVersion,text:$('message').value,attachments:Object.freeze(attachments.ids().slice())});
+    }});
+  if(attempt)await deliverComposerMessage(attempt);
 });
+async function retryComposerMessage(requestId){
+  if(busy||nativeReview(state.detail?.turns,state.detail?.reviewRequired))return;
+  const attempt=composerAttempts.retry(requestId);
+  if(attempt)await deliverComposerMessage(attempt);
+}
+async function deliverComposerMessage(attempt){
+  const {threadId:deliveryThread,body,capture}=attempt,{text,mode,requestId}=body;
+  renderHeader();
+  try {
+    const result = await api(attempt.path,body);
+    composerAttempts.success(attempt);
+    if(state.threadId!==deliveryThread){notice(result.status==='queued'?'Queued in the previous chat.':'Instruction delivered to the previous chat.');return;}
+    if(result.status==='queued'&&!composerAttempts.wasRetried(attempt))queuedMessages.accept({id:result.queuedId,input:[{type:'text',text}],clientUserMessageId:requestId,...(result.source==='native'?{source:'editor'}:{})});
+    if(composerDrafts.current===capture.session && composerDrafts.current?.changeVersion===capture.version && $('message').value===capture.text && JSON.stringify(attachments.ids())===JSON.stringify(capture.attachments)){
+      attachments.clear(body.attachments || []);$('message').value='';composerDrafts.touch();
+    }
+    notice(composerAttempts.wasRetried(attempt)?'Original message delivery confirmed.':result.status === 'queued' ? 'Message accepted. It will run when the chat is ready.' : mode === 'steer' ? 'Steer delivered to the running response.' : 'Response started.');
+  } catch (e) { composerAttempts.failure(attempt); notice(e.message, true); }
+  finally { renderHeader(); }
+}
 wireComposer(renderHeader);
 wireUsage(api);
 $('stop').onclick = async () => {
@@ -833,7 +850,7 @@ function scheduleReconnect(delay = 1200) {
 }
 function maybeUpdate(){
   if (state.phoneAccessDisabled) return;
-  if ($('queue-edit').open || pendingQueueActions.size) return;
+  if ($('queue-edit').open || pendingQueueActions.size || composerAttempts.size) return;
   if(updating||!loadedBuild||loadedBuild.includes('__')||!state.status?.buildId||state.status.buildId===loadedBuild)return;
   pendingBuild=true;
   const answers=[...$('approvals').querySelectorAll('input,textarea')].some(input=>['radio','checkbox'].includes(input.type)?input.checked:Boolean(input.value));

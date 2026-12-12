@@ -51,11 +51,13 @@ node scripts/live-ui-browser-check.mjs --webkit
 node scripts/child-stream-browser-check.mjs --webkit
 node scripts/queue-browser-check.mjs --webkit
 node scripts/queue-receipt-browser-check.mjs
+node scripts/composer-receipt-browser-check.mjs
+node scripts/media-route-browser-check.mjs
 node scripts/device-browser-check.mjs --webkit
 node scripts/phone-recovery-browser-check.mjs
 ```
 
-On Linux, WebKit also needs system dependencies; CI uses `npx playwright install --with-deps webkit`. The commands above select WebKit; the phone-recovery and queue-receipt checks always use it. The fixtures exercise the application UI and encrypted channel with synthetic data at the iPhone 13 Pro viewport. They do not establish exhaustive accessibility, physical-device, Windows installation, or upstream native compatibility.
+On Linux, WebKit also needs system dependencies; CI uses `npx playwright install --with-deps webkit`. The commands above select WebKit; the phone-recovery and receipt checks always use it. The fixtures exercise the application UI and encrypted channel with synthetic data at the iPhone 13 Pro viewport. They do not establish exhaustive accessibility, physical-device, Windows installation, or upstream native compatibility.
 
 ## Companion package verification
 

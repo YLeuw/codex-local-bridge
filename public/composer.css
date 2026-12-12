@@ -92,3 +92,9 @@
 #usage-content meter { width: 100%; height: 12px; }
 #usage-content small { color: var(--muted); }
 aside footer { flex-wrap: wrap; }
+.unconfirmed-card p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 8rem;
+  overflow-y: auto;
+}

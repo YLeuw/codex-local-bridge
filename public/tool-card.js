@@ -31,8 +31,9 @@ export function toolCard(item,load,mediaUrl) {
   if(item.imageCount && mediaUrl) {
     const images=element('div','tool-images');
     for(let i=0;i<item.imageCount;i++){
+      const source=mediaUrl(item.id,i);if(!source)continue;
       const image=document.createElement('img');image.loading='lazy';image.alt='Image viewed by Codex';
-      image.src=mediaUrl(item.id,i);images.append(image);
+      image.src=source;images.append(image);
     }
     preview.append(images);
   }
