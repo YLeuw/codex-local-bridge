@@ -21,6 +21,8 @@ The diagram shows logical relationships. `OwnerHub` and `RoutedRpc` run within t
 
 Each changed chat route receives a new lifetime, including a return to a previously connected owner. A delayed attachment reply cannot certify the replacement route or replace newer native settings. State notifications must come from the current route; existing question resolutions retain their original engine-scoped callback identity so they can confirm an answer without sending it to the replacement owner.
 
+Question inventories identify their original engine and explicitly state whether they are complete. Only a valid complete inventory can resolve callbacks from that engine and its listed chats; another engine's inventory cannot dismiss a question or confirm its answer.
+
 A separate queue-control companion uses the authenticated local `/api/editor-host` channel to access a compatible native coordinator. Its capability and revision checks are independent of merely observing a native owner. Experimental queue features remain disabled unless explicitly enabled in [configuration](CONFIGURATION.md#native-queue-options).
 
 ## Live native draft adapter

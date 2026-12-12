@@ -8,6 +8,23 @@ import { reviewPermissions, approvalChoices } from '../public/permission-profile
 /** @typedef {import('./lifecycle-contracts.js').RequestPorts} RequestPorts */
 /** @param {import('./lifecycle-contracts.js').RpcId} id */
 const requestKey = (id) => JSON.stringify(id);
+/** @param {import('./lifecycle-contracts.js').RpcId} id
+ * @returns {['owner',string,import('./lifecycle-contracts.js').RpcId]|null} */
+function nativeScope(id) {
+  if (typeof id !== 'string') return null;
+  try {
+    const value = JSON.parse(id);
+    if (
+      Array.isArray(value) &&
+      value.length === 3 &&
+      value[0] === 'owner' &&
+      typeof value[1] === 'string' &&
+      (typeof value[2] === 'string' || (typeof value[2] === 'number' && Number.isFinite(value[2])))
+    )
+      return ['owner', value[1], value[2]];
+  } catch {}
+  return null;
+}
 
 export class RequestLifecycle extends EventEmitter {
   /** @param {RequestPorts} ports */
@@ -66,16 +83,31 @@ export class RequestLifecycle extends EventEmitter {
     this.emit('event', { method: 'bridge/approval', params: { threadId: m.params?.threadId } });
   }
   /** @param {import('./lifecycle-contracts.js').RequestSnapshot} snapshot */
-  snapshot({ threadIds, requestIds, complete = true }) {
+  snapshot(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
+    const { ownerId, threadIds, requestIds, complete } = snapshot;
+    // Inventories certify only their original engine, never the current chat route.
+    // Malformed or unspecified completeness is not an authoritative empty list.
+    if (
+      typeof ownerId !== 'string' ||
+      !ownerId.trim() ||
+      ownerId.length > 100 ||
+      !Array.isArray(threadIds) ||
+      !Array.isArray(requestIds) ||
+      typeof complete !== 'boolean'
+    )
+      return;
+    for (const id of threadIds) if (typeof id !== 'string') return;
     const threads = new Set(threadIds),
-      pending = new Set(requestIds.map(requestKey));
+      pending = new Set();
+    for (const id of requestIds) {
+      if (nativeScope(id)?.[1] !== ownerId) return;
+      pending.add(requestKey(id));
+    }
     for (const [id, request] of this.approvals) {
-      let scope;
-      try {
-        scope = typeof request.rpcId === 'string' ? JSON.parse(request.rpcId) : null;
-      } catch {}
+      const scope = nativeScope(request.rpcId);
       if (
-        scope?.[0] !== 'owner' ||
+        scope?.[1] !== ownerId ||
         !threads.has(request.params?.threadId) ||
         pending.has(requestKey(request.rpcId))
       )

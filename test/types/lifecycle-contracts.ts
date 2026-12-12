@@ -49,3 +49,20 @@ observation.attach('fixture');
 // @ts-expect-error Delivery uncertainty remains distinct from confirmed completion.
 const inventedReceipt: QueueReceipt = { state: 'sent' };
 void inventedReceipt;
+
+import type { RequestSnapshot } from '../../src/lifecycle-contracts.js';
+// @ts-expect-error An inventory without its native-engine owner cannot reconcile requests.
+const unscopedInventory: RequestSnapshot = { threadIds: ['fixture'], requestIds: [], complete: true };
+void unscopedInventory;
+const scopedInventory: RequestSnapshot = { ownerId: 'synthetic-engine', threadIds: ['fixture'], requestIds: [], complete: true };
+// @ts-expect-error Engine identity cannot be supplied as a numeric request ID.
+const numericOwnerInventory: RequestSnapshot = { ownerId: 17, threadIds: ['fixture'], requestIds: [], complete: true };
+void scopedInventory;
+void numericOwnerInventory;
+
+// @ts-expect-error Missing completeness must not imply a destructive complete inventory.
+const incompleteContract: RequestSnapshot = { ownerId: 'synthetic-engine', threadIds: ['fixture'], requestIds: [] };
+// @ts-expect-error Completeness is an explicit boolean, never a truthy textual flag.
+const textualCompleteness: RequestSnapshot = { ownerId: 'synthetic-engine', threadIds: ['fixture'], requestIds: [], complete: 'true' };
+void incompleteContract;
+void textualCompleteness;

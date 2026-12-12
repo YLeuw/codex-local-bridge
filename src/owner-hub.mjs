@@ -36,7 +36,7 @@ export class OwnerHub extends EventEmitter {
       let frame;try{frame=JSON.parse(raw.toString());}catch{return ws.close(1008);}
       if(!frame || typeof frame!=='object' || Array.isArray(frame))return ws.close(1008);
       if(!owner){
-        if(frame.type!=='hello' || typeof frame.ownerId!=='string' || frame.ownerId.length>100 || !Array.isArray(frame.threads) || frame.threads.length>5000 || frame.requests!==undefined&&(!Array.isArray(frame.requests)||frame.requests.length>512))return ws.close(1008);
+        if(frame.type!=='hello' || typeof frame.ownerId!=='string' || !frame.ownerId.trim() || frame.ownerId.length>100 || !Array.isArray(frame.threads) || frame.threads.length>5000 || frame.requests!==undefined&&(!Array.isArray(frame.requests)||frame.requests.length>512))return ws.close(1008);
         if(frame.requestsComplete!==undefined&&(typeof frame.requestsComplete!=='boolean'||!Array.isArray(frame.requests)))return ws.close(1008);
         if(frame.requests?.some(m=>!m||typeof m.method!=='string'||!['string','number'].includes(typeof m.id)||!frame.threads.includes(m.params?.threadId)))return ws.close(1008);
         clearTimeout(ready);
@@ -45,7 +45,7 @@ export class OwnerHub extends EventEmitter {
         this.owners.set(owner.id,owner);
         for(const id of frame.threads)this.claim(owner,id);
         for(const message of frame.requests||[])this.native(owner,message);
-        if(frame.requestsComplete!==undefined)this.emit('requestsSnapshot',{threadIds:[...owner.threads],requestIds:owner.questions.snapshot().map(message=>message.id),complete:frame.requestsComplete&&owner.questions.complete});
+        if(frame.requestsComplete!==undefined)this.emit('requestsSnapshot',{ownerId:owner.id,threadIds:[...owner.threads],requestIds:owner.questions.snapshot().map(message=>message.id),complete:frame.requestsComplete&&owner.questions.complete});
         return;
       }
       if(frame.type==='claim')return this.claim(owner,frame.threadId);
