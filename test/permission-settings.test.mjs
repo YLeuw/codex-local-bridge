@@ -2,8 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { permissionSnapshot, updatePermissions } from '../src/permission-settings.mjs';
 import { RoutedRpc } from '../src/owner-hub.mjs';
+import { EventEmitter } from 'node:events';
+import { BridgeService } from '../src/service.mjs';
 
 const settings = () => ({cwd:'C:\\synthetic',model:'synthetic-sol',effort:'medium',approvalPolicy:'on-request',sandboxPolicy:{type:'workspaceWrite',networkAccess:false}});
+test('explicit normal attachment retains native permission settings for passive controls',async t=>{
+  const rpc=new EventEmitter();rpc.epoch=1;
+  const native={thread:{id:'chat'},cwd:'C:\\synthetic',model:'synthetic-sol',reasoningEffort:'medium',approvalPolicy:'on-request',approvalsReviewer:'user',sandbox:{type:'workspaceWrite',networkAccess:false},activePermissionProfile:{id:'synthetic-workspace'}};
+  rpc.request=async(method,params)=>{assert.equal(method,'thread/resume');assert.equal(params.threadId,'chat');return native;};
+  const service=new BridgeService(rpc,{workspaces:[]});t.after(()=>service.dispose());await service.attach('chat');
+  const saved=service.settings.get('chat');
+  assert.equal(saved.cwd,native.cwd);assert.equal(saved.approvalPolicy,native.approvalPolicy);
+  assert.deepEqual(saved.sandboxPolicy,native.sandbox);assert.equal(saved.approvalsReviewer,'user');
+  assert.deepEqual(saved.activePermissionProfile,native.activePermissionProfile);assert.equal(saved.effort,'medium');
+});
 function fixture() {
   const saved=settings(),owner={},calls=[];
   const service={settings:new Map([['chat',saved]]),subscribed:new Map([['chat',1]]),emit(){},disposed:false};
