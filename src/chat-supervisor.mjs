@@ -331,6 +331,108 @@ export class BridgeSupervisor {
       return publicSupervisorGroup(group);
     });
   }
+  add(parentThreadId, body) {
+    return this.serial(async () => {
+      if (body.activation !== 'bridge-supervisor')
+        throw new HttpError(400, 'Explicit Bridge supervisor activation is required.');
+      if (!Array.isArray(body.workers) || body.workers.length < 1 || body.workers.length > 3)
+        throw new HttpError(400, 'Choose one to three additional subchats.');
+      // Capture and validate the entire batch before reserving slots or creating
+      // a chat. Existing workers, including active turns, retain their state.
+      const tasks = body.workers.map((task) => {
+        checkText(task.text);
+        if (typeof task.title !== 'string' || !task.title.trim() || task.title.length > 120)
+          throw new HttpError(400, 'Each subchat needs a short title.');
+        return { title: task.title.trim(), text: task.text };
+      });
+      const group = this.group(parentThreadId);
+      if (group.workers.length + tasks.length > 3)
+        throw new HttpError(409, 'A supervisor team can contain at most three subchats.');
+      if (!this.memory(tasks.length).sufficient && this.allowLowMemory !== true)
+        throw new HttpError(
+          409,
+          'Not enough available memory for additional subchats.',
+          'supervisor_memory_low'
+        );
+      const service = this.service(),
+        epoch = service?.rpc?.epoch;
+      if (
+        !service?.config.workspaces.some(
+          (w) => path.resolve(w).toLowerCase() === path.resolve(group.workspace).toLowerCase()
+        )
+      )
+        throw new HttpError(400, 'Choose a configured workspace.');
+      const { thread } = await service.rpc.request(
+        'thread/read',
+        { threadId: parentThreadId, includeTurns: false },
+        2000
+      );
+      const current = () =>
+        this.service() === service &&
+        service.rpc.epoch === epoch &&
+        this.groups.find((g) => g.parentThreadId === parentThreadId && !g.closed) === group;
+      if (
+        !current() ||
+        thread?.id !== parentThreadId ||
+        thread.archived === true ||
+        typeof thread.cwd !== 'string' ||
+        !path.isAbsolute(thread.cwd) ||
+        path.resolve(thread.cwd).toLowerCase() !== path.resolve(group.workspace).toLowerCase()
+      )
+        throw new HttpError(409, 'The supervising chat or its workspace could not be verified.');
+      const added = tasks.map((task, index) => ({
+        slot: group.workers.length + index + 1,
+        title: task.title,
+        taskText: task.text,
+        creationRequestId: body.requestId,
+        state: 'reserved',
+        threadId: null,
+        turnId: null
+      }));
+      // Persist every reservation before the first external effect. Unknown
+      // creation outcomes occupy capacity after restart and are never retried.
+      group.workers.push(...added);
+      this.changed(group);
+      for (let index = 0; index < added.length; index++) {
+        const worker = added[index];
+        if (!current()) throw uncertain();
+        worker.state = 'creating';
+        this.changed(group);
+        try {
+          const result = await service.create(
+            {
+              workspace: group.workspace,
+              title: 'Bridge worker · ' + worker.title,
+              text: tasks[index].text
+            },
+            {
+              onCreated: (id) => {
+                worker.threadId = id;
+                worker.state = 'starting';
+                this.changed(group);
+              }
+            }
+          );
+          worker.threadId = result.threadId;
+          if (!current()) throw uncertain();
+          if (['creating', 'starting'].includes(worker.state)) {
+            worker.turnId = result.turnId;
+            worker.state = result.status === 'completed' ? 'idle' : 'running';
+          }
+          // Notifications can finish the initial turn and start another one
+          // before creation acknowledges. Keep their newer control identity.
+          worker.turnId ??= result.turnId;
+          this.changed(group);
+        } catch (error) {
+          worker.threadId = error.threadId || worker.threadId;
+          worker.state = 'uncertain';
+          this.changed(group);
+          throw uncertain();
+        }
+      }
+      return publicSupervisorGroup(group);
+    });
+  }
   reopen(parentThreadId, body) {
     return this.serial(async () => {
       checkId(parentThreadId);
