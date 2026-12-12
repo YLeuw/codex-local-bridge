@@ -74,14 +74,14 @@ test('only explicit supervisor activation starts real chats and storage is encry
     'CBSTORE1'
   );
 });
-test('memory and concurrent-team caps are enforced before starting extra chats', async (t) => {
+test('memory and same-parent team caps are enforced before starting extra chats', async (t) => {
   const low = fixture(t, { freeMemory: () => 1024 });
   await assert.rejects(low.manager.create(low.body), (e) => e.code === 'supervisor_memory_low');
   assert.equal(low.calls.length, 0);
   const f = fixture(t);
   const results = await Promise.allSettled([
     f.manager.create(f.body),
-    f.manager.create({ ...f.body, parentThreadId: 'other_main' })
+    f.manager.create(f.body)
   ]);
   assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
   assert.equal(f.calls.filter((c) => c.method === 'create').length, 2);
@@ -649,5 +649,5 @@ test('only local operator policy can waive memory admission; browser claims cann
  const allowed=fixture(t,{freeMemory:()=>1,allowLowMemory:true});
  assert.equal(allowed.manager.memory(2).sufficient,false);assert.equal(allowed.manager.memory(2).lowMemoryAllowed,true);
  const team=await allowed.manager.create(allowed.body);assert.equal(team.workers.length,2);
- await assert.rejects(allowed.manager.create({...allowed.body,parentThreadId:'other'}),/already exists/);
+ await assert.rejects(allowed.manager.create(allowed.body),/already exists/);
 });

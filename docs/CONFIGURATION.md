@@ -72,7 +72,7 @@ Keep the original private configuration available for recovery, validate JSON be
 
 ## Local supervisor memory policy
 
-Memory admission normally reserves 1 GiB plus 128 MiB per worker. A local operator can start the web process with `CODEX_BRIDGE_SUPERVISOR_ALLOW_LOW_MEMORY=1` to permit an explicitly requested team below that threshold. The status still reports actual free memory and insufficient capacity. Browser requests cannot enable this override; authentication, explicit activation, the three-worker cap and single-team limit still apply. The setting lasts for that process and its inheriting children; remove it from the launch environment to restore admission on restart. Low memory can increase paging and slow the PC.
+Memory admission normally reserves 1 GiB plus 128 MiB per worker. A local operator can start the web process with `CODEX_BRIDGE_SUPERVISOR_ALLOW_LOW_MEMORY=1` to permit an explicitly requested team below that threshold. The status still reports actual free memory and insufficient capacity. Browser requests cannot enable this override; authentication, explicit activation, the three-worker cap and one-open-team-per-parent limit still apply; different parents may have concurrent teams. The setting lasts for that process and its inheriting children; remove it from the launch environment to restore admission on restart. Low memory can increase paging and slow the PC.
 
 ## Credentials and environment
 
