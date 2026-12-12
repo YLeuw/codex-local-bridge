@@ -16,7 +16,14 @@ function launchProbe({ executable, args, cwd, timeoutMs, maxOutputBytes }) {
   env.NODE_V8_COVERAGE = '';
   env.NODE_DISABLE_COMPILE_CACHE = '1';
   return new Promise((resolve, reject) => {
-    execFile(
+    let closed = false,
+      completion;
+    const finish = () => {
+      if (!closed || !completion) return;
+      if (completion.error) reject(refusal());
+      else resolve({ code: 0, stdout: completion.stdout, stderr: completion.stderr });
+    };
+    const child = execFile(
       executable,
       args,
       {
@@ -24,14 +31,21 @@ function launchProbe({ executable, args, cwd, timeoutMs, maxOutputBytes }) {
         env,
         windowsHide: true,
         timeout: timeoutMs,
+        killSignal: 'SIGKILL',
         maxBuffer: maxOutputBytes,
         encoding: 'utf8'
       },
       (error, stdout, stderr) => {
-        if (error) reject(refusal());
-        else resolve({ code: 0, stdout, stderr });
+        completion = { error, stdout, stderr };
+        finish();
       }
     );
+    // Error callbacks can precede stdio closure. Neither a callback nor exit
+    // alone lets the caller dispose this exact owned reader's files safely.
+    child.once('close', () => {
+      closed = true;
+      finish();
+    });
   });
 }
 
@@ -84,22 +98,28 @@ export async function assertReceiptCompatibility({
       ])
         if (!manifest.files.some((entry) => entry.name === required)) throw refusal();
     }
-    const result = await Promise.race([
-      launch({
-        executable: path.join(payload, 'bin/node.exe'),
-        args: [
-          fileURLToPath(new URL('../scripts/receipt-compatibility-probe.mjs', import.meta.url)),
-          payload,
-          data
-        ],
-        cwd: payload,
-        timeoutMs,
-        maxOutputBytes
-      }),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(refusal()), timeoutMs);
-      })
-    ]);
+    const launched = launch({
+      executable: path.join(payload, 'bin/node.exe'),
+      args: [
+        fileURLToPath(new URL('../scripts/receipt-compatibility-probe.mjs', import.meta.url)),
+        payload,
+        data
+      ],
+      cwd: payload,
+      timeoutMs,
+      maxOutputBytes
+    });
+    // The default launcher owns its deadline and awaits callback plus close.
+    // Racing another timer would release the caller while that reader drains.
+    // Injected launch ports have no child lifecycle contract, so bound them here.
+    const result = await (launch === launchProbe
+      ? launched
+      : Promise.race([
+          launched,
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(refusal()), timeoutMs);
+          })
+        ]));
     if (
       result.code !== 0 ||
       typeof result.stdout !== 'string' ||
