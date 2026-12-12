@@ -103,6 +103,34 @@ async function deniedSocket(base, headers, origin, protocol = encryptedProtocol)
   });
 }
 
+test('disabled phone access has a stable refusal without dispatching or issuing replacement sessions', async (t) => {
+  const f = await fixture(t, { available: () => false });
+  for (const [target, method] of [['/api/status', 'GET'], ['/api/session', 'POST'], ['/api/threads/synthetic/send', 'POST']]) {
+    const response = await f.request(target, { method, headers: { Authorization: 'Bearer ' + f.token, Origin: 'https://phone.example' }, body: method === 'POST' ? '{}' : undefined });
+    assert.equal(response.status, 503);
+    assert.equal(response.headers.get('set-cookie'), null, 'disabled access must not issue a replacement browser session');
+    const body = await response.json();
+    assert.equal(body.code, 'phone_access_disabled', 'phone must distinguish deliberate disablement from a transient failure');
+  }
+  assert.deepEqual(f.calls, [], 'disabled controls must not reach agent dispatch');
+});
+
+test('disabled phone access leaves health inspectable without enabling controls', async (t) => {
+  const f = await fixture(t, { available: () => false });
+  const response = await f.request('/healthz');
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).ok, true);
+  assert.deepEqual(f.calls, []);
+});
+
+test('disabled phone access refuses WebSocket upgrade as unavailable without creating a live client', async (t) => {
+  const f = await fixture(t, { available: () => false });
+  // The HTTP upgrade currently exposes status only, not a structured JSON error code.
+  assert.equal(await deniedSocket(f.base, { Authorization: 'Bearer ' + f.token }, 'https://phone.example'), 503);
+  assert.equal(f.clients.size, 0);
+  assert.deepEqual(f.calls, []);
+});
+
 test('local lifecycle uses separate authority and refuses browser, proxy and remote-host requests', async (t) => {
   const hostToken = crypto.randomBytes(32).toString('base64url'),
     effects = [];

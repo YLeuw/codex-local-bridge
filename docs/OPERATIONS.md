@@ -198,6 +198,8 @@ Also reconcile restored browser approvals and revocations against the latest ret
 
 For the packaged application, open **Codex Phone Control** on the PC. **Disable phone access** revokes browser access while native work continues. **Pair again with new access** replaces the old browser link. **Stop Bridge and recovery** preserves Stop until a deliberate Start. Use the **Remove** screen to uninstall, retaining private data by default. See [the versioned lifecycle](INSTALLATION-LIFECYCLE.md) for update and removal limits.
 
+When phone access is disabled, the browser shows **Phone access is turned off** and stops automatic reconnection. Use the PC app to pair again, then open the replacement phone link. Unsent text and photos remain in the old tab's memory; reloading or replacing that page can lose edits that have not reached encrypted draft storage.
+
 The commands and process records below apply to legacy/source-managed installations. Do not apply their old process layout to a versioned installation.
 
 To disable browser access from the local PC without stopping native work, use the active installation's bundled Node with `scripts/phone-access.mjs disable --runtime <absolute-active-runtime-directory>`. The protected policy is saved before connected browsers are closed. Bridge and its recovery process cannot silently re-enable it.
