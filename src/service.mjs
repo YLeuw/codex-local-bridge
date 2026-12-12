@@ -391,10 +391,28 @@ export class BridgeService extends EventEmitter {
 
   async attach(id) {
     checkId(id);
-    if (this.subscribed.get(id) === (this.rpc.epochFor?.(id) ?? this.rpc.epoch)) return;
+    const ownerEpoch = this.rpc.epochFor?.(id) ?? this.rpc.epoch;
+    const assertCurrent = () => {
+      if (this.disposed)
+        throw new HttpError(503, 'The Bridge connection changed. Refresh before retrying.');
+      if ((this.rpc.epochFor?.(id) ?? this.rpc.epoch) !== ownerEpoch)
+        throw new HttpError(
+          409,
+          'The chat connection changed. Refresh before retrying.',
+          'owner_changed'
+        );
+    };
+    assertCurrent();
+    if (this.subscribed.get(id) === ownerEpoch) return;
+    const settingsAtStart = this.settings.get(id);
     try {
       const resumed = await this.rpc.request('thread/resume', { threadId: id, excludeTurns: true });
-      if (resumed.collaborationMode || resumed.model || resumed.reasoningEffort !== undefined)
+      assertCurrent();
+      // A newer native notification or attachment already has the current settings.
+      if (
+        this.settings.get(id) === settingsAtStart &&
+        (resumed.collaborationMode || resumed.model || resumed.reasoningEffort !== undefined)
+      )
         this.settings.set(id, {
           ...this.settings.get(id),
           ...(resumed.collaborationMode ? { collaborationMode: resumed.collaborationMode } : {}),
@@ -402,9 +420,11 @@ export class BridgeService extends EventEmitter {
           ...(resumed.reasoningEffort !== undefined ? { effort: resumed.reasoningEffort } : {}),
           ...(resumed.serviceTier !== undefined ? { serviceTier: resumed.serviceTier } : {})
         });
-      this.subscribed.set(id, this.rpc.epochFor?.(id) ?? this.rpc.epoch);
+      this.subscribed.set(id, ownerEpoch);
       this.emit('event', { method: 'bridge/settingsChanged', params: { threadId: id } });
     } catch (e) {
+      // A stale writer refusal must not authorize Queue's other-owner fallback.
+      assertCurrent();
       if (/active writer|another app|writer lock/i.test(e.message))
         throw new HttpError(
           409,

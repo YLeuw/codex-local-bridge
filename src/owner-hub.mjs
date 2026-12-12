@@ -13,7 +13,7 @@ function unscoped(id){try{const v=JSON.parse(id);return v[0]==='owner'?v:null;}c
 // connection branches JSON-RPC at the stdio boundary, never the webview DOM.
 export class OwnerHub extends EventEmitter {
   constructor(server,token,{statusFile,cipher}={}){
-    super();this.owners=new Map();this.routes=new Map();this.sequence=0;this.statusFile=statusFile;this.cipher=cipher;
+    super();this.owners=new Map();this.routes=new Map();this.routeEpochs=new Map();this.sequence=0;this.statusFile=statusFile;this.cipher=cipher;
     const wss=this.wss=new WebSocketServer({noServer:true,maxPayload:64*1024*1024,perMessageDeflate:false});
     server.on('upgrade',(req,socket,head)=>{
       if(req.url!=='/api/owner')return;
@@ -61,7 +61,7 @@ export class OwnerHub extends EventEmitter {
     ws.on('close',()=>{
       clearTimeout(ready);clearInterval(heartbeat);if(!owner)return;
       if(this.owners.get(owner.id)===owner)this.owners.delete(owner.id);
-      for(const id of owner.threads)if(this.routes.get(id)===owner){this.routes.delete(id);this.emit('routeChanged',id);}
+      for(const id of owner.threads)if(this.routes.get(id)===owner){this.routes.delete(id);this.routeEpochs.delete(id);this.emit('routeChanged',id);}
       this.saveStatus();
       for(const p of owner.pending.values()){clearTimeout(p.timer);p.reject(Error('The editor connection closed. Check delivery before retrying.'));}
       owner.pending.clear();
@@ -71,6 +71,9 @@ export class OwnerHub extends EventEmitter {
     if(!message||typeof message.method!=='string')return;
     const threadId=message.params?.threadId||message.params?.thread?.id;
     if(threadId&&!owner.threads.has(threadId))return;
+    // Callback identities belong to their original engine, even after a route moves.
+    // Only that scoped resolution may pass; former-owner state stays filtered.
+    if(threadId&&this.routes.get(threadId)!==owner&&message.method!=='serverRequest/resolved')return;
     let m=message;
     if(m.id!==undefined)m={...m,id:scoped(owner.id,m.id)};
     if(m.method==='serverRequest/resolved')m={...m,params:{...m.params,requestId:scoped(owner.id,m.params?.requestId)}};
@@ -81,7 +84,12 @@ export class OwnerHub extends EventEmitter {
   claim(owner,id){
     if(typeof id!=='string' || !/^[\w-]{1,120}$/.test(id))return;
     owner.threads.add(id);
-    if(this.routes.get(id)!==owner){this.routes.set(id,owner);this.saveStatus();this.emit('routeChanged',id);}
+    if(this.routes.get(id)!==owner){
+      this.routes.set(id,owner);
+      // Reclaiming a chat starts a new route lifetime even on the same connection.
+      this.routeEpochs.set(id,crypto.randomUUID());
+      this.saveStatus();this.emit('routeChanged',id);
+    }
   }
   saveStatus(){if(this.statusFile)try{writeProtectedFile(this.statusFile,JSON.stringify({updatedAt:new Date().toISOString(),owners:[...this.owners.values()].map(o=>({id:o.id,version:o.version,threads:[...o.threads]}))}),this.cipher);}catch{}}
   request(owner,method,params,timeout=30000){
@@ -122,7 +130,7 @@ export class RoutedRpc extends EventEmitter {
   get epoch(){return this.fallback.epoch;}
   pendingRequests(){return this.hub.pendingRequests();}
   canRespond(id){const key=unscoped(id);return key?this.hub.owners.get(key[1])?.ws.readyState===WebSocket.OPEN:Boolean(this.fallback.ready);}
-  epochFor(id){return this.hub.routes.get(id)?.epoch || this.epoch;}
+  epochFor(id){return this.hub.routeEpochs?.get(id) ?? this.hub.routes.get(id)?.epoch ?? this.epoch;}
   request(method,params={},timeout){const owner=this.hub.routes.get(params.threadId);return owner?this.hub.request(owner,method,params,timeout):this.fallback.request(method,params,timeout);}
   respond(id,result){return unscoped(id)?this.hub.respond(id,result):this.fallback.respond(id,result);}
   reject(id,message){return unscoped(id)?this.hub.respond(id,undefined,{code:-32601,message}):this.fallback.reject(id,message);}
