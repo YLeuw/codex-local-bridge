@@ -1,6 +1,6 @@
 # Versions and releases
 
-Download named versions from [GitHub Releases](https://github.com/fortnite-bot/codex-local-bridge/releases). Version `0.5.0-alpha.1` adds the experimental Windows installer; earlier releases contain source only. Follow [Getting started](GETTING-STARTED.md). No upstream editor/Codex executables, local credentials, runtime data or machine-configured VSIX files belong in a public release.
+Download named versions from [GitHub Releases](https://github.com/YLeuw/codex-local-bridge/releases). Version `0.5.0-alpha.1` adds the experimental Windows installer; earlier releases contain source only. Follow [Getting started](GETTING-STARTED.md). No upstream editor/Codex executables, local credentials, runtime data or machine-configured VSIX files belong in a public release.
 
 ## Version policy
 
@@ -22,7 +22,7 @@ An upstream protocol report is not certification of native inspector compatibili
 
 ## Verify a download
 
-1. Open the selected version on this repository's [Releases page](https://github.com/fortnite-bot/codex-local-bridge/releases) and read its limitations and upgrade notes. Download the named installer, `SHA256SUMS`, `windows-release.json` and `release-manifest.json` from that same release. The version and source commit in the two manifests must agree.
+1. Open the selected version on this repository's [Releases page](https://github.com/YLeuw/codex-local-bridge/releases) and read its limitations and upgrade notes. Download the named installer, `SHA256SUMS`, `windows-release.json` and `release-manifest.json` from that same release. The version and source commit in the two manifests must agree.
 2. In PowerShell, replace `<version>` below with that release's version. Compare the resulting SHA256 with the installer's exact filename in `SHA256SUMS`; do not run it if the file is absent from the list or the digest differs.
 
 ```powershell
@@ -32,8 +32,8 @@ Get-FileHash -Algorithm SHA256 -LiteralPath '.\CodexBridge-<version>-win-x64-Set
 3. If you have GitHub CLI and the release is marked **Immutable**, verify its release attestation and downloaded installer as described in [GitHub's release integrity guide](https://docs.github.com/en/code-security/how-tos/secure-your-supply-chain/secure-your-dependencies/verify-release-integrity). Replace `<version>` in both commands:
 
 ```powershell
-gh release verify 'v<version>' --repo fortnite-bot/codex-local-bridge
-gh release verify-asset 'v<version>' '.\CodexBridge-<version>-win-x64-Setup.exe' --repo fortnite-bot/codex-local-bridge
+gh release verify 'v<version>' --repo YLeuw/codex-local-bridge
+gh release verify-asset 'v<version>' '.\CodexBridge-<version>-win-x64-Setup.exe' --repo YLeuw/codex-local-bridge
 ```
 
 A checksum downloaded beside an installer detects mismatched bytes; it does not authenticate the publisher. These checks do not provide a Windows publisher certificate. For source builds, use the uploaded `codex-local-bridge-<version>-source.zip` listed in `SHA256SUMS`. GitHub's automatic **Source code** downloads are separate archives and are not the named source asset in this manifest.
@@ -54,7 +54,7 @@ Do not republish a version with different contents. A correction gets a new iden
 
 The [Windows application workflow](../.github/workflows/windows-application.yml) runs for proposed changes and releases. It fetches an exact Node 24 runtime archive with a pinned digest and license, builds a self-extracting GUI and generic companions, and verifies the packaged lifecycle and rendered setup views. Git, npm, Python and compilation are build-runner requirements; target users need .NET Framework 4.8, Microsoft VS Code with official Codex, and Tailscale.
 
-A release includes `CodexBridge-<version>-win-x64-Setup.exe` and `windows-release.json` alongside the source assets. The collector refuses validation builds, foreign source revisions, version mismatches or changed executable bytes before extending `SHA256SUMS`. The release job creates [GitHub artifact attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) for the published bytes. Verify them with `gh attestation verify <file> --repo fortnite-bot/codex-local-bridge`; attestations establish workflow provenance and do not replace an independent code audit.
+A release includes `CodexBridge-<version>-win-x64-Setup.exe` and `windows-release.json` alongside the source assets. The collector refuses validation builds, foreign source revisions, version mismatches or changed executable bytes before extending `SHA256SUMS`. The release job creates [GitHub artifact attestations](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations) for the published bytes. Verify them with `gh attestation verify <file> --repo YLeuw/codex-local-bridge`; attestations establish workflow provenance and do not replace an independent code audit.
 
 Executables are **unsigned**: no Windows publisher certificate is available. Checksums and GitHub attestations are separate from Authenticode signing. Release notes disclose missing clean-machine, interactive/reboot and physical-phone evidence. The declared compatibility scope stays within the observed and fixture-tested boundaries; the version label does not certify broader installation coverage. Legacy managed installations are not adopted by graphical setup. See [installation lifecycle](INSTALLATION-LIFECYCLE.md) before upgrading an existing deployment.
 

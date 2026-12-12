@@ -1,6 +1,6 @@
 # Versioned Windows setup
 
-Packaged [releases](https://github.com/fortnite-bot/codex-local-bridge/releases) distribute an **unsigned installer**. Read the selected version's release notes and [verify its assets](RELEASE.md#verify-a-download) before installing. Clean-machine and physical-phone acceptance remain unverified. The legacy PowerShell installer still copies files in place; it does not migrate itself into the new layout. Existing legacy destinations are refused by graphical setup rather than adopted or overwritten.
+Packaged [releases](https://github.com/YLeuw/codex-local-bridge/releases) distribute an **unsigned installer**. Read the selected version's release notes and [verify its assets](RELEASE.md#verify-a-download) before installing. Clean-machine and physical-phone acceptance remain unverified. The legacy PowerShell installer still copies files in place; it does not migrate itself into the new layout. Existing legacy destinations are refused by graphical setup rather than adopted or overwritten.
 
 ## Payload and persistent data
 
