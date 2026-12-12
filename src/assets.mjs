@@ -19,6 +19,7 @@ export const assets={
   '/schedule-time.js':['schedule-time.js','text/javascript'],
   '/channel-crypto.js':['channel-crypto.js','text/javascript'],
   '/permission-profile.js':['permission-profile.js','text/javascript'],
+  '/mcp-tool-approval.js':['mcp-tool-approval.js','text/javascript'],
   '/attachments.js':['attachments.js','text/javascript'],
   '/composer-drafts.js':['composer-drafts.js','text/javascript'],
   '/child-chats.js':['child-chats.js','text/javascript'],

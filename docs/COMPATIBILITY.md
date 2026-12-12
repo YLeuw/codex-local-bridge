@@ -100,6 +100,10 @@ If a live context inspection fails, a saved caption is not treated as proof that
 
 Questions and approval cards preserve the native request's choices. The browser cannot grant broader custom permissions. Review unknown permission formats in Codex.
 
+Native MCP tool-call approvals can be answered with **Allow once** or **Decline** when Codex supplies the recognized `mcp_tool_call` empty-object form. The card shows the server, tool and canonical arguments; optional display-only arguments are not authoritative. Allow once applies to that callback only: Bridge does not offer or echo session/permanent persistence metadata. Decline denies the tool request; it does not send the distinct native Cancel/abort action. Generic/nonempty forms, URL elicitations and unknown formats remain unsupported here and require their originating client.
+
+This wire mapping follows the official Codex **0.173.0-alpha.4.1** [approval UI](https://github.com/openai/codex/blob/3bfb8fc4d7cc324c5b7cbe30557317ba59fdfbd9/codex-rs/tui/src/bottom_pane/mcp_server_elicitation.rs) and [tool-call handler](https://github.com/openai/codex/blob/3bfb8fc4d7cc324c5b7cbe30557317ba59fdfbd9/codex-rs/core/src/mcp_tool_call.rs): `action: accept/decline`, `content: null`, no response `_meta`. Sending is explicit and still waits for the original native owner's confirmation; uncertain delivery is not automatically repeated. Synthetic protocol/browser coverage is not a live installed-client acceptance claim.
+
 A disconnected question card retains a typed phone answer and disables sending until the owner returns. Requests answered elsewhere are removed when the complete pending-request snapshot arrives.
 
 ## History and live updates
