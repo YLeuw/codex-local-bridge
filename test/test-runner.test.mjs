@@ -38,14 +38,14 @@ function run(root, fixtureEnv = {}) {
   );
 }
 
-test('test discovery preserves every current test file and Windows alone limits file concurrency', async () => {
+test('test discovery preserves every current test file and both CI platforms limit file concurrency', async () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const expected = (await fs.readdir(path.join(root, 'test')))
     .filter((name) => name.endsWith('.test.mjs'))
     .map((name) => path.join('test', name))
     .sort();
   assert.ok(expected.length >= 114);
-  assert.deepEqual(testArguments(root, 'linux'), ['--test', ...expected]);
+  assert.deepEqual(testArguments(root, 'linux'), ['--test', '--test-concurrency=2', ...expected]);
   assert.deepEqual(testArguments(root, 'win32'), ['--test', '--test-concurrency=2', ...expected]);
 });
 test('zero test discovery fails the actual child runner instead of returning a false successful suite', async (t) => {

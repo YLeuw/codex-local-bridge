@@ -22,7 +22,7 @@ test('production upgrade selection preserves the active installation over a fres
   const tokens={'access-token':'ab'.repeat(32)+'\r\n','backend-token':'CD'.repeat(32)};
   for(const root of [source,target])for(const [name,value] of Object.entries(tokens))fs.writeFileSync(path.join(root,'runtime',name),value);
   const script=path.join(directory,'verify.ps1');
-  fs.writeFileSync(script,`param($Helper,$Source,$Target)\n$ErrorActionPreference='Stop'\n. $Helper\n$c=Get-BridgeUpgradeConfig -SourceRoot $Source -TargetRoot $Target\nSet-BridgeManagedEngine -Config $c -CodexPath 'fixture-new' | ConvertTo-Json -Depth 20 -Compress\n`);
+  fs.writeFileSync(script,`param($Helper,$Source,$Target)\n$ErrorActionPreference='Stop'\n[Console]::Error.WriteLine('Upgrade fixture: script entered')\n. $Helper\n[Console]::Error.WriteLine('Upgrade fixture: helper loaded')\n$c=Get-BridgeUpgradeConfig -SourceRoot $Source -TargetRoot $Target\n[Console]::Error.WriteLine('Upgrade fixture: configuration selected')\nSet-BridgeManagedEngine -Config $c -CodexPath 'fixture-new' | ConvertTo-Json -Depth 20 -Compress\n`);
   const run=()=>{
     const result=spawnSync(process.platform==='win32'?'powershell.exe':'pwsh',['-NoProfile','-NonInteractive','-File',script,path.join(ROOT,'scripts/Installation-State.ps1'),source,target],{encoding:'utf8',timeout:process.platform==='win32'?60000:15000,windowsHide:true,maxBuffer:1024*1024});
     // Process startup is fixture infrastructure, separate from configuration assertions.
