@@ -69,7 +69,7 @@ const composerIntents=storageCipher?new ComposerIntents({runtime:RUNTIME,cipher:
 const composerIntentRoutes=composerIntents?new ComposerIntentRoutes({store:composerIntents,journal,validateAndPinMedia:async ids=>{
   for(const image of ids)await readUploadedImage(image,{cipher:storageCipher,allowRemote:false});
   uploadLifecycle.pinReferences({attachments:ids});
-}}):null;
+},retireDraft:(record,revision)=>bridgeDrafts.retireDelivered(record.threadId,{text:record.delivery.text,attachments:record.delivery.attachments,expectedRevision:revision})}):null;
 journal.on('settled',({operation})=>{if(operation.startsWith('send:'))publish({method:'bridge/composerAttemptsChanged',params:{threadId:operation.slice(5)}});});
 const clients = new Set();
 const browserMutations=new Set(),pendingPromptWrites=new Set(),browserMutationContext=Symbol('browserMutation');

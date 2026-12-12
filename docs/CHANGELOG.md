@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Retire a delivered phone draft only while its protected revision still matches. Preserve newer text/photos, recover lost acknowledgement replies with the original ID, and keep confirmation available until cleanup is verified.
+
 - Recover unconfirmed phone messages after a page reload, retaining the original Queue/Steer target and photos. Save preparation before sending and require an explicit retry or delivery confirmation.
 - Include protected pending messages in backup, restore, image retention and reader compatibility checks. Refuse replacement-key creation when an existing intent artifact has been damaged.
 - Keep newly opened review findings and controls available when a delayed close event belongs to the preceding dialog.

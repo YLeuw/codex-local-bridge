@@ -521,7 +521,9 @@ async function recoverComposerMessages(threadId,session,draftReady=Promise.resol
       if(entry.threadId!==threadId||!entry.intentId||!entry.body?.requestId||!['prepared','pending','uncertain','complete'].includes(entry.receipt?.state))throw Error('A saved message could not be verified. Its original delivery is kept.');
       const attempt=composerAttempts.recover(entry,()=>captureRecoveredComposer(threadId,entry.body,session));
       if(!attempt)continue;
-      preparedComposerAttempts.set(attempt,{intentId:entry.intentId});
+      const prepared=preparedComposerAttempts.get(attempt);
+      if(prepared&&prepared.intentId!==entry.intentId)throw Error('The saved original message identity changed. Its original receipt was kept.');
+      if(!prepared)preparedComposerAttempts.set(attempt,{intentId:entry.intentId});
     }
     composerRecoveryErrors.delete(threadId);
   }).catch(error=>{composerRecoveryErrors.add(threadId);if(state.threadId===threadId)notice(error.message,true);})
@@ -532,14 +534,42 @@ async function confirmComposerMessage(requestId){
   const attempt=composerAttempts.forThread(state.threadId).find(value=>value.body.requestId===requestId&&value.status==='complete');
   if(!attempt)return;
   try{
-    await api(composerIntentPath(attempt.threadId)+'/ack',{requestId:id(),intentId:preparedComposerAttempts.get(attempt).intentId});
-    composerAttempts.success(attempt);clearDeliveredComposer(attempt);notice('Original message delivery confirmed.');
+    const confirmed=await acknowledgeComposerMessage(attempt,{explicit:true});
+    if(confirmed)notice('Original message delivery confirmed.');
   }catch(error){notice(error.message,true);}finally{renderHeader();}
 }
 function clearDeliveredComposer({threadId,body,capture}){
   if(state.threadId===threadId&&composerDrafts.current===capture.session && composerDrafts.current?.changeVersion===capture.version && $('message').value===capture.text && JSON.stringify(attachments.ids())===JSON.stringify(capture.attachments)){
     attachments.clear(body.attachments || []);$('message').value='';composerDrafts.touch();
+    return composerDrafts.current.changeVersion;
   }
+}
+async function acknowledgeComposerMessage(attempt,{clearedVersion,explicit=false}={}){
+  const prepared=preparedComposerAttempts.get(attempt);
+  if(!prepared?.intentId)throw Error('The saved original message could not be verified. Its delivery is kept.');
+  if(prepared.acknowledging)return prepared.acknowledging;
+  const acknowledging=Promise.resolve().then(async()=>{
+    if(!prepared.ack){
+      const observed=explicit&&Object.hasOwn(prepared,'confirmationRevision')?prepared.confirmationRevision:undefined;
+      const proof=await composerDrafts.deliveryRevision(attempt.capture,{clearedVersion,...(observed!==undefined?{confirmationRevision:observed}:{})});
+      prepared.ack={proof,body:Object.freeze({requestId:id(),intentId:prepared.intentId,expectedDraftRevision:observed!==undefined?observed:proof?.expectedRevision??null})};
+    }
+    const result=await api(composerIntentPath(attempt.threadId)+'/ack',prepared.ack.body);
+    if(!['acknowledged','draft_changed'].includes(result.status))throw Error('Delivery was confirmed, but the saved draft could not be reconciled.');
+    composerDrafts.retiredDelivery(attempt.capture,prepared.ack.proof,result);
+    if(result.status==='draft_changed'){
+      const draft=result.draft;
+      if(draft?.text===attempt.body.text&&Array.isArray(draft.attachments)&&JSON.stringify(draft.attachments)===JSON.stringify(attempt.body.attachments)&&typeof draft.revision==='string')prepared.confirmationRevision=draft.revision;
+      delete prepared.ack;
+      composerAttempts.requireConfirmation(attempt);
+      if(state.threadId===attempt.threadId)notice('Message delivered. A newer saved draft was kept; confirm delivery before clearing that copy.');
+      return false;
+    }
+    composerAttempts.success(attempt);
+    return true;
+  }).catch(error=>{composerAttempts.requireConfirmation(attempt);throw error;})
+    .finally(()=>{if(prepared.acknowledging===acknowledging)delete prepared.acknowledging;renderHeader();});
+  prepared.acknowledging=acknowledging;return acknowledging;
 }
 async function deliverComposerMessage(attempt){
   const {threadId:deliveryThread,body,capture}=attempt,{text,mode,requestId}=body;
@@ -553,11 +583,11 @@ async function deliverComposerMessage(attempt){
       if(saved.receipt.state==='complete'){cached=true;result=saved.receipt.result;}
     }
     if(!cached)result=await api(attempt.path,body);
+    const clearedVersion=clearDeliveredComposer(attempt);
     composerAttempts.success(attempt);
-    api(composerIntentPath(deliveryThread)+'/ack',{requestId:id(),intentId:prepared.intentId}).catch(()=>{});
+    acknowledgeComposerMessage(attempt,{clearedVersion}).catch(()=>{if(state.threadId===deliveryThread)notice('Message delivered. Draft cleanup could not be confirmed; use Confirm delivery to check the original receipt.',true);});
     if(state.threadId!==deliveryThread){notice(result.status==='queued'?'Queued in the previous chat.':'Instruction delivered to the previous chat.');return;}
     if(result.status==='queued'&&!cached&&!composerAttempts.wasRetried(attempt))queuedMessages.accept({id:result.queuedId,input:[{type:'text',text}],clientUserMessageId:requestId,...(result.source==='native'?{source:'editor'}:{})});
-    clearDeliveredComposer(attempt);
     notice(composerAttempts.wasRetried(attempt)?'Original message delivery confirmed.':result.status === 'queued' ? 'Message accepted. It will run when the chat is ready.' : mode === 'steer' ? 'Steer delivered to the running response.' : 'Response started.');
   } catch (e) { composerAttempts.failure(attempt); notice(e.message, true); }
   finally { renderHeader(); }

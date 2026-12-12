@@ -320,6 +320,160 @@ test(
         );
       }
     );
+    await t.test(
+      'legacy ACK without a draft revision cannot forget a matching persisted delivered draft',
+      async () => {
+        const original = {
+          requestId: crypto.randomUUID(),
+          text: 'Synthetic departed draft',
+          mode: 'queue',
+          attachments: []
+        };
+        await localDeviceRequest(runtime, baseRoute, {
+          requestId: crypto.randomUUID(),
+          delivery: original
+        });
+        const draftPath = `/api/threads/${thread}/draft`;
+        const current = await localDeviceRead(runtime, draftPath);
+        const saved = await localDeviceRequest(runtime, draftPath, {
+          requestId: crypto.randomUUID(),
+          text: original.text,
+          attachments: [],
+          expectedRevision: current.draft?.revision ?? null,
+          nativeRevision: null
+        });
+        await localDeviceRequest(runtime, `/api/threads/${thread}/send`, original);
+        const before = calls.length;
+        const refused = await localDeviceRequest(runtime, baseRoute + '/ack', {
+          requestId: crypto.randomUUID(),
+          intentId: original.requestId
+        });
+        assert.equal(calls.length, before, 'Refused retirement must not invoke native RPC');
+        assert.equal(refused.status, 'draft_changed');
+        assert.equal((await localDeviceRead(runtime, draftPath)).draft.text, original.text);
+        assert.ok(
+          (await localDeviceRead(runtime, baseRoute)).intents.some(
+            (row) => row.intentId === original.requestId
+          )
+        );
+        const ack = {
+          requestId: crypto.randomUUID(),
+          intentId: original.requestId,
+          expectedDraftRevision: saved.draft.revision
+        };
+        const beforeRetirement = calls.length;
+        const retired = await localDeviceRequest(runtime, baseRoute + '/ack', ack);
+        assert.equal(
+          calls.length,
+          beforeRetirement,
+          'Bridge-only retirement must not invoke native RPC'
+        );
+        assert.equal(retired.status, 'acknowledged');
+        assert.equal(retired.draft.text, '');
+        assert.deepEqual(retired.draftRetirement, { baseRevision: saved.draft.revision });
+        assert.deepEqual(await localDeviceRequest(runtime, baseRoute + '/ack', ack), retired);
+        assert.equal(calls.length, beforeRetirement, 'Repeated ACK must not invoke native RPC');
+        assert.equal((await localDeviceRead(runtime, draftPath)).draft.text, '');
+      }
+    );
+    await t.test(
+      'ACK preserves a newer protected draft instead of clearing it using original content',
+      async () => {
+        const original = {
+          requestId: crypto.randomUUID(),
+          text: 'Synthetic older delivered draft',
+          mode: 'queue',
+          attachments: []
+        };
+        await localDeviceRequest(runtime, baseRoute, {
+          requestId: crypto.randomUUID(),
+          delivery: original
+        });
+        const draftPath = `/api/threads/${thread}/draft`,
+          current = await localDeviceRead(runtime, draftPath);
+        const saved = await localDeviceRequest(runtime, draftPath, {
+          requestId: crypto.randomUUID(),
+          text: original.text,
+          attachments: [],
+          expectedRevision: current.draft?.revision ?? null,
+          nativeRevision: null
+        });
+        await localDeviceRequest(runtime, `/api/threads/${thread}/send`, original);
+        const newer = await localDeviceRequest(runtime, draftPath, {
+          requestId: crypto.randomUUID(),
+          text: 'Synthetic newer user draft',
+          attachments: [],
+          expectedRevision: saved.draft.revision,
+          nativeRevision: null
+        });
+        const result = await localDeviceRequest(runtime, baseRoute + '/ack', {
+          requestId: crypto.randomUUID(),
+          intentId: original.requestId,
+          expectedDraftRevision: saved.draft.revision
+        });
+        assert.equal(result.status, 'acknowledged');
+        assert.equal(result.draft.revision, newer.draft.revision);
+        assert.equal(Object.hasOwn(result, 'draftRetirement'), false);
+        assert.equal(
+          (await localDeviceRead(runtime, draftPath)).draft.text,
+          'Synthetic newer user draft'
+        );
+        assert.equal(
+          (await localDeviceRead(runtime, baseRoute)).intents.some(
+            (row) => row.intentId === original.requestId
+          ),
+          false
+        );
+      }
+    );
+    await t.test(
+      'ACK retains identical content saved at a newer revision until explicitly reconciled',
+      async () => {
+        const original = {
+          requestId: crypto.randomUUID(),
+          text: 'Synthetic same-content draft',
+          mode: 'queue',
+          attachments: []
+        };
+        await localDeviceRequest(runtime, baseRoute, {
+          requestId: crypto.randomUUID(),
+          delivery: original
+        });
+        const draftPath = `/api/threads/${thread}/draft`,
+          current = await localDeviceRead(runtime, draftPath);
+        const saved = await localDeviceRequest(runtime, draftPath, {
+          requestId: crypto.randomUUID(),
+          text: original.text,
+          attachments: [],
+          expectedRevision: current.draft.revision,
+          nativeRevision: null
+        });
+        await localDeviceRequest(runtime, `/api/threads/${thread}/send`, original);
+        const newer = await localDeviceRequest(runtime, draftPath, {
+          requestId: crypto.randomUUID(),
+          text: original.text,
+          attachments: [],
+          expectedRevision: saved.draft.revision,
+          nativeRevision: null
+        });
+        const result = await localDeviceRequest(runtime, baseRoute + '/ack', {
+          requestId: crypto.randomUUID(),
+          intentId: original.requestId,
+          expectedDraftRevision: saved.draft.revision
+        });
+        assert.equal(result.status, 'draft_changed');
+        assert.deepEqual(result.draft, newer.draft);
+        assert.equal(Object.hasOwn(result, 'draftRetirement'), false);
+        const persisted = (await localDeviceRead(runtime, draftPath)).draft;
+        assert.equal(persisted.text, original.text);
+        assert.equal(persisted.revision, newer.draft.revision);
+        assert.ok(
+          (await localDeviceRead(runtime, baseRoute)).intents.some(
+            (row) => row.intentId === original.requestId
+          )
+        );
+      }
+    );
     t.diagnostic('Synthetic server stderr bytes (no content): ' + errorBytes);
   }
 );

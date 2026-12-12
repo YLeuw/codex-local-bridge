@@ -161,6 +161,21 @@ export class ComposerAttempts {
       if (attempt.body.attachments.includes(imageId)) return true;
     return false;
   }
+  /** @param {ComposerAttempt} attempt @returns {ComposerAttempt|null} */
+  requireConfirmation(attempt) {
+    const key = this.#keys.get(attempt);
+    if (key === undefined) return null;
+    const current = this.#requests.get(attempt.body.requestId);
+    if (current && current !== attempt) return null;
+    if (!this.#settled.has(attempt.body.requestId))
+      return current === attempt && attempt.status === 'complete' ? attempt : null;
+    // Delivery already succeeded. Restore a confirmation card, never a resend.
+    this.#settled.delete(attempt.body.requestId);
+    attempt.status = 'complete';
+    this.#requests.set(attempt.body.requestId, attempt);
+    if (!this.#intents.has(key)) this.#intents.set(key, attempt);
+    return attempt;
+  }
   /** @param {ComposerAttempt} attempt */
   success(attempt) {
     if (this.#requests.get(attempt.body.requestId) !== attempt) return;
