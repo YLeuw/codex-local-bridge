@@ -14,6 +14,18 @@
       "nativeEditorClaim": false
     }
   ],
+  "mcpToolApproval": {
+    "codexVersion": "0.173.0-alpha.4.1",
+    "sourceCommit": "3bfb8fc4d7cc324c5b7cbe30557317ba59fdfbd9",
+    "request": "mcpServer/elicitation/request; form; codex_approval_kind=mcp_tool_call; exact empty-object schema",
+    "responses": [
+      { "action": "accept", "content": null },
+      { "action": "decline", "content": null }
+    ],
+    "responseMeta": "omitted; no session or permanent grant",
+    "evidence": "version-pinned official source plus synthetic protocol and encrypted browser fixture",
+    "nativeEditorClaim": false
+  },
   "runtime": {
     "node": [
       22,
