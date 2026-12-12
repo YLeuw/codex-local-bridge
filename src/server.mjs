@@ -8,6 +8,7 @@ import { ROOT, RUNTIME, loadConfig, secrets, readCredential, delay } from './con
 import { connectBackend } from './backend.mjs';
 import { BridgeService, checkId, limitOutput } from './service.mjs';
 import {nativeModels} from './model-settings.mjs';
+import {permissionSnapshot,updatePermissions} from './permission-settings.mjs';
 import { HttpError, Journal } from './journal.mjs';
 import { MessageScheduler, DEFAULT_TIME_ZONE } from './scheduler.mjs';
 import { ThreadStreams } from './thread-streams.mjs';
@@ -357,6 +358,12 @@ async function dispatchAction(req, method, url, getBody) {
   if (url.pathname === '/api/threads' && method === 'GET') return await service.list(url.searchParams.get('cursor'), url.searchParams.get('search'));
   if (url.pathname === '/api/models' && method === 'GET') {
     return nativeModels(rpc,url.searchParams.get('threadId')||undefined);
+  }
+  const permissionsRoute=/^\/api\/threads\/([a-zA-Z0-9_-]+)\/permissions$/.exec(url.pathname);
+  if(permissionsRoute&&method==='GET')return permissionSnapshot(service,permissionsRoute[1]);
+  if(permissionsRoute&&method==='POST'){
+    const b=await getBody();
+    return journal.run(b.requestId,'permissions:'+permissionsRoute[1],b,()=>updatePermissions(service,permissionsRoute[1],b),clientSurface(req));
   }
   const tool = /^\/api\/threads\/([a-zA-Z0-9_-]+)\/tools\/(saved-row-\d+)$/.exec(url.pathname);
   if (tool && method === 'GET') {
