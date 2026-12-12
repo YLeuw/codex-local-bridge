@@ -170,6 +170,19 @@ test('a compatible reader can switch without changing receipt bytes', async (t) 
   assert.deepEqual(await fs.readFile(f.file), before);
 });
 
+test('an installation already deliberately stopped switches compatible code without starting a web process', async (t) => {
+  const f = await fixture(t), current = await f.bundle('1.0.3', false);
+  f.stop();
+  const before = await fs.readFile(f.file);
+  await activatePayload(f.root, current, f.host);
+  const state = await readInstallation(f.root);
+  assert.equal(state.active.id, current.id);
+  assert.equal(state.transaction, null);
+  assert.equal(f.stopped, true);
+  assert.equal(f.events.some(event => /^(start:|stop:)/.test(event)), false);
+  assert.deepEqual(await fs.readFile(f.file), before);
+});
+
 test('writer completion after preliminary verification is rechecked while drained before any web stop or selection', async (t) => {
   const f = await fixture(t),
     current = await f.bundle('1.0.3', false),
