@@ -14,8 +14,8 @@ function inputText(input=[]) {
 }
 
 export class QueuedMessagesView {
-  constructor({panel,list,count,help,more,loadMore,onAction}) {
-    Object.assign(this,{panel,list,count,help,more,loadMore,onAction});
+  constructor({panel,list,count,help,more,loadMore,onAction,actionState,actionAttempts}) {
+    Object.assign(this,{panel,list,count,help,more,loadMore,onAction,actionState,actionAttempts});
     this.accepted=new Map();this.extra=new Map();this.visibleIds=new Set();this.signature='';this.headSignature='';this.cursor=null;this.loading=false;this.generation=0;
     more.onclick=()=>this.next();
   }
@@ -51,13 +51,14 @@ export class QueuedMessagesView {
     }
     const rows=[...saved.values()].filter(q=>!delivered.has(q.clientUserMessageId));
     this.visibleIds=new Set(rows.map(q=>q.id));
-    this.panel.hidden=!rows.length&&!queue.error;
+    const attempts=this.actionAttempts?.(detail.thread.id)||[];
+    this.panel.hidden=!rows.length&&!queue.error&&!attempts.length;
     this.count.textContent=queue.error?'(unavailable)':`(${rows.length}${this.cursor?'+' : ''})`;
     this.more.hidden=!this.cursor;
     this.help.textContent=queue.error||(detail.activeTurn?'Waiting until the current response finishes.':'Waiting for the chat to start the next message.');
     const interrupted=!detail.activeTurn && detail.turns?.[0]?.status==='interrupted';
     if(interrupted && rows.length && detail.controlled)this.help.textContent='Queue paused after Stop. Choose Send now to continue.';
-    const signature=JSON.stringify([rows,detail.controlled,detail.activeTurn?.id]);if(signature===this.signature)return;this.signature=signature;
+    const signature=JSON.stringify([rows,detail.controlled,detail.activeTurn?.id,attempts.map(({queuedId,attempt})=>[queuedId,attempt.status])]);if(signature===this.signature)return;this.signature=signature;
     this.list.replaceChildren();
     const orders=new Map();
     for(const [index,row]of rows.entries()){
@@ -66,8 +67,9 @@ export class QueuedMessagesView {
       group.contiguous&&=index===group.offset+group.order.length;group.order.push(row.id);orders.set(key,group);
     }
     for(const [index,q]of rows.entries()){
+      const attempt=this.actionState?.(detail.thread.id,q.id);
       const card=el('article','queued-card');card.dataset.queuedId=q.id;
-      card.append(el('h4','',`${index+1} · ${q.starting?'Starting…':'Waiting'}`));
+      card.append(el('h4','',`${index+1} · ${attempt?.status==='pending'?'Applying…':attempt?'Check action':q.starting?'Starting…':'Waiting'}`));
       card.append(el('p','',inputText(q.input)||'[Message with attachments]'));this.list.append(card);
       const pictures=(q.input || []).filter(c=>c.type==='image' && c.url?.startsWith('/api/'));
       if(pictures.length){
@@ -75,6 +77,7 @@ export class QueuedMessagesView {
         for(const picture of pictures){const image=el('img');image.alt='Queued image';image.src=picture.url;image.loading='lazy';images.append(image);}
         card.append(images);
       }
+      if(attempt?.status==='unknown')this.retryAction(card,q,detail);
       if (!this.onAction || q.starting || !q.controls) continue;
       const controls=q.controls;
       const actions=el('div','queued-actions');
@@ -82,13 +85,13 @@ export class QueuedMessagesView {
       if(order.length>1&&contiguous){
         const label=el('label','queue-position','Position '),position=el('input');
         position.type='number';position.inputMode='numeric';position.min=String(offset+1);position.max=String(offset+order.length);position.step='1';position.value=String(index+1);position.setAttribute('aria-label','Send position for queued message '+(index+1));
-        const save=el('button','subtle','Move');save.type='button';save.disabled=position.disabled=!controls.reorder;
+        const save=el('button','subtle','Move');save.type='button';save.disabled=position.disabled=Boolean(attempt)||!controls.reorder;
         save.onclick=async()=>{if(!position.reportValidity())return;save.disabled=true;try{await this.onAction('reorder',q,detail,{position:Number(position.value)-offset,expectedOrder:order});}finally{save.disabled=false;}};
         label.append(position);actions.append(label,save);
       }
       const button=(label,action,parent)=>{
         const node=el('button','subtle',label);node.type='button';
-        node.disabled=action==='edit'?!controls.edit:action==='delete'?!controls.delete:!controls.dispatch||(controls.requiresConnection&&!detail.controlled);
+        node.disabled=Boolean(attempt)||(action==='edit'?!controls.edit:action==='delete'?!controls.delete:!controls.dispatch||(controls.requiresConnection&&!detail.controlled));
         if(node.disabled)node.title=controls.unavailable||'Waiting for the live connection.';
         node.onclick=()=>this.onAction(action,q,detail);
         parent.append(node);
@@ -101,5 +104,18 @@ export class QueuedMessagesView {
       actions.append(menu);card.append(actions);
       if(controls.unavailable)card.append(el('p','muted',controls.unavailable));
     }
+    for(const {queuedId,attempt}of attempts){
+      if(this.visibleIds.has(queuedId))continue;
+      const card=el('article','queued-card');card.dataset.queuedId=queuedId;
+      card.append(el('h4','','Previous queue action'));
+      if(attempt.status==='unknown')this.retryAction(card,{id:queuedId},detail);
+      else card.append(el('p','muted','Checking the original action…'));
+      this.list.append(card);
+    }
+  }
+  retryAction(card,item,detail){
+    card.append(el('p','muted','The previous action may have completed. Retry keeps its original request and target.'));
+    const retry=el('button','subtle','Retry original action');retry.type='button';
+    retry.onclick=()=>this.onAction('retry',item,detail);card.append(retry);
   }
 }
