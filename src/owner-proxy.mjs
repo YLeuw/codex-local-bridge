@@ -21,10 +21,15 @@ if(relay){
   const pendingQuestions=new PendingNativeRequests();
   let sequence=0;
   let sharedEditor,initializeParams;
-  // Forward native bytes immediately; branching or reconnecting never stalls
-  // or changes the editor's existing transport.
+  // The mirror is auxiliary. Retiring it must leave the child's transport alone.
   child.stdin.on('error',()=>{});
-  const send=frame=>{if(socket?.readyState===WebSocket.OPEN && socket.bufferedAmount<8*1024*1024)socket.send(JSON.stringify(frame));};
+  const send=frame=>{
+    if(socket?.readyState!==WebSocket.OPEN)return;
+    // Silent loss would leave replies pending and the observed history stale.
+    // Retire only this mirror; reconnect reconciles without replaying commands.
+    if(socket.bufferedAmount>=8*1024*1024){socket.terminate();return;}
+    socket.send(JSON.stringify(frame));
+  };
   const claim=id=>{if(typeof id==='string' && !threads.has(id)){threads.add(id);send({type:'claim',threadId:id});}};
   const observe=line=>{
     let m;try{m=JSON.parse(line);}catch{return;}
@@ -43,7 +48,7 @@ if(relay){
     send({type:'native',message:m});
   };
   // Responses to Bridge-injected IDs are removed from the editor's output.
-  // All other JSONL records retain their exact bytes and order.
+  // Other JSONL records retain their content and order with LF line endings.
   const output=readline.createInterface({input:child.stdout,crlfDelay:Infinity});
   output.on('line',line=>{
     let intercepted=false;
