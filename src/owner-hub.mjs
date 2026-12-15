@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import {WebSocketServer,WebSocket} from 'ws';
 import {RpcError} from './rpc.mjs';
-import {PendingNativeRequests} from './pending-native-requests.mjs';
+import {MAX_EDITOR_CONTROLS,PendingNativeRequests} from './pending-native-requests.mjs';
 import {writeProtectedFile} from './protected-storage.mjs';
 
 const scoped=(owner,id)=>JSON.stringify(['owner',owner,id]);
@@ -101,6 +101,8 @@ export class OwnerHub extends EventEmitter {
   saveStatus(){if(this.statusFile)try{writeProtectedFile(this.statusFile,JSON.stringify({updatedAt:new Date().toISOString(),owners:[...this.owners.values()].map(o=>({id:o.id,version:o.version,threads:[...o.threads]}))}),this.cipher);}catch{}}
   request(owner,method,params,timeout=30000){
     if(owner.ws.readyState!==WebSocket.OPEN)return Promise.reject(Error('The editor is reconnecting.'));
+    if(owner.pending.size>=MAX_EDITOR_CONTROLS)
+      return Promise.reject(Error('The editor is busy. This request was not sent.'));
     const id=++this.sequence;
     return new Promise((resolve,reject)=>{
       const timer=setTimeout(()=>{owner.pending.delete(id);reject(Error(method+' timed out. Check delivery before retrying.'));},timeout);

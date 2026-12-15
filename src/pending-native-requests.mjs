@@ -1,3 +1,7 @@
+// Bound both ends independently. The hub can time out before a native
+// reply arrives, leaving the relay with a different outstanding count.
+export const MAX_EDITOR_CONTROLS = 128;
+
 // Keep unanswered native callbacks across a web-service reconnect. This is an
 // in-memory view of requests, never a queue that executes or repeats an action.
 export class PendingNativeRequests{
