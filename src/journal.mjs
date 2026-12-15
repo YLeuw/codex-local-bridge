@@ -126,17 +126,33 @@ export class Journal extends EventEmitter {
     // Keep on-disk ordering and crash durability without blocking WebSocket I/O.
     const write = this.writing.then(async () => {
       this.assertWritable();
-      let line = (this.trailingNewline ? '' : '\n') + JSON.stringify(e) + '\n',
-        tail;
-      if (this.cipher) {
-        const record = this.cipher.seal(
-            Buffer.from(JSON.stringify(e)),
-            receiptPurpose(this.records, this.cryptoTail)
-          ),
-          length = Buffer.alloc(4);
-        length.writeUInt32BE(record.length);
-        line = Buffer.concat([...(this.bytes === 0 ? [journalMagic] : []), length, record]);
-        tail = receiptHash(record);
+      let line, tail;
+      try {
+        const encoded = JSON.stringify(e);
+        if (this.cipher) {
+          const record = this.cipher.seal(
+              Buffer.from(encoded),
+              receiptPurpose(this.records, this.cryptoTail)
+            ),
+            length = Buffer.alloc(4);
+          length.writeUInt32BE(record.length);
+          line = Buffer.concat([...(this.bytes === 0 ? [journalMagic] : []), length, record]);
+          tail = receiptHash(record);
+        } else line = (this.trailingNewline ? '' : '\n') + encoded + '\n';
+      } catch {
+        // No append has started, so the chain is still authoritative. Only the
+        // pending record precedes dispatch. Later failures cannot imply refusal.
+        if (e.state === 'pending')
+          throw new HttpError(
+            503,
+            'Could not prepare the receipt. No action was sent.',
+            'receipt_unavailable'
+          );
+        throw new HttpError(
+          503,
+          'Could not record delivery. Check the original chat before retrying.',
+          'delivery_unknown'
+        );
       }
       try {
         await fs.promises.appendFile(this.file, line, { mode: 0o600, flush: true });
