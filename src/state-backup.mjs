@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { canonical, ScheduleStore } from './schedule-integrity.mjs';
+import { canonical, ScheduleStore, verifyScheduleAudit } from './schedule-integrity.mjs';
 import { readReceiptFile } from './receipt-store.mjs';
 import { logMagic, readProtectedLog } from './protected-logging.mjs';
 import { verifyDeviceAudit } from './device-attribution.mjs';
@@ -298,7 +298,11 @@ export async function pruneAutomaticBackups(runtime, trustedPublicKey, keep = 3,
   return removed;
 }
 
-export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {}) {
+export async function verifyStateBackup(
+  backup,
+  trustedPublicKey,
+  { cipher, scheduleCheckpoint, deviceCheckpoint } = {}
+) {
   backup = await fs.realpath(backup);
   if ((await regular(path.join(backup, 'manifest.json'))).size > 16 * 1024 * 1024)
     throw Error('Backup manifest is too large.');
@@ -396,11 +400,20 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
   schedules.read();
   if (schedules.publicKey !== publicKey)
     throw Error('Backup schedule signatures do not match its trusted identity.');
+  // Both histories are signed. Require the externally retained head to be
+  // an ancestor, since a valid older backup can omit later actions.
+  if (scheduleCheckpoint !== undefined) {
+    const { head } = verifyScheduleAudit(scheduleCheckpoint, publicKey);
+    if (schedules.events[head.sequence - 1]?.hash !== head.hash)
+      throw Error('Backup does not contain the retained schedule checkpoint.');
+  }
   const deviceFiles = ['devices.json', 'device-audit.jsonl'],
     hasDeviceState = deviceFiles.some((name) =>
       manifest.files.some((entry) => entry.name === name)
     );
   let deviceRegistry;
+  if (!hasDeviceState && deviceCheckpoint !== undefined)
+    throw Error('Backup lacks the device history required by the retained checkpoint.');
   if (hasDeviceState) {
     if (
       !manifest.protection ||
@@ -423,6 +436,13 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
         head: { sequence: entries.length, hash: entries.at(-1)?.hash ?? null }
       },
       verified = verifyDeviceAudit(audit, key);
+    if (deviceCheckpoint !== undefined) {
+      const { head } = verifyDeviceAudit(deviceCheckpoint, key);
+      if (head.sequence > 0 && entries[head.sequence - 1]?.hash !== head.hash)
+        throw Error(
+          'Backup does not contain the retained device checkpoint. Check later revocations.'
+        );
+    }
     if (
       registry.version !== 1 ||
       registry.installationId !== verified.installationId ||
@@ -497,8 +517,17 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
 
 // Restores into a new, empty destination only. The guard is written first and
 // remains even after success: an old backup must never silently resume work.
-export async function restoreStateBackup(backup, destination, trustedPublicKey, { cipher } = {}) {
-  const manifest = await verifyStateBackup(backup, trustedPublicKey, { cipher });
+export async function restoreStateBackup(
+  backup,
+  destination,
+  trustedPublicKey,
+  { cipher, scheduleCheckpoint, deviceCheckpoint } = {}
+) {
+  const manifest = await verifyStateBackup(backup, trustedPublicKey, {
+    cipher,
+    scheduleCheckpoint,
+    deviceCheckpoint
+  });
   if (manifest.protection) cipher ||= loadStorageCipher(backup);
   destination = path.resolve(destination);
   const relative = path.relative(await fs.realpath(backup), destination);
