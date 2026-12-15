@@ -235,11 +235,22 @@ test('a later protected checkpoint prevents restore across missing deliveries an
   await journal.compact();
   await journal.run('additional_request_01', send, {}, async () => ({ status: 'queued' }));
   const current = await backup();
-  await verifyStateBackup(current, f.publicKey, {
+  const manifest = await verifyStateBackup(current, f.publicKey, {
     cipher: f.cipher,
     checkpointBackup: whilePending
   });
+  // Model the free bytes independently from the preflight by measuring
+  // the saved files. The real copy still runs in the isolated fixture.
+  let free = 0n;
+  for (const { name } of manifest.files) {
+    if (name !== 'config.json') free += (await fs.stat(path.join(current, name), { bigint: true })).size;
+  }
+  const space = t.mock.method(fs, 'statfs', async () => ({ bsize: 1n, bavail: free - 1n }));
+  await assert.rejects(restore(current, checkpointBackup), { code: 'ENOSPC' });
+  await assert.rejects(fs.access(destination), { code: 'ENOENT' });
+  space.mock.mockImplementation(async () => ({ bsize: 1n, bavail: free }));
   const result = await restore(current, checkpointBackup);
+  space.mock.restore();
   assert.equal(result.reviewRequired, true);
   await fs.access(path.join(destination, 'restore-review.json'));
   const restored = new Journal(path.join(destination, 'receipts.jsonl'), {
