@@ -182,8 +182,11 @@ try {
         assert.equal(await field('first-message').inputValue(), '');
         assert.equal(await field('new-plan-mode').isChecked(), false);
       } else if (['lost-ack', 'reopen-retry', 'changed-title', 'uncertain'].includes(scenario)) {
-        if (scenario !== 'uncertain')
-          await list.filter({ hasText: 'List 2' }).waitFor({ state: 'attached' });
+        if (scenario !== 'uncertain') {
+          // Allow the 1.2 s reconnect delay and the full 8 s secure handshake.
+          // Require the second connection's actual list before retrying.
+          await list.filter({ hasText: 'List 2' }).waitFor({ state: 'attached', timeout: 12000 });
+        }
         await page.waitForFunction(() => !document.querySelector('#create').disabled);
         assert.equal(requests.length, 1, 'No automatic replay');
         assert.equal(await field('first-message').inputValue(), 'Synthetic instruction');
