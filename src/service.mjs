@@ -1,6 +1,7 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { GoalControls, goalRevision } from './goal-controls.mjs';
 import { HttpError } from './journal.mjs';
 import { SavedQuestions } from './saved-questions.mjs';
 import { QueueLifecycle } from './queue-lifecycle.mjs';
@@ -114,6 +115,7 @@ export class BridgeService extends EventEmitter {
       this.rpcListeners.push([event, listener]);
     };
     this.rpc = rpc;
+    this.goalControls = new GoalControls(this);
     this.config = config;
     this.subscribed = new Map();
     // The upstream state index can lag a successful creation. Retain only
@@ -667,6 +669,7 @@ export class BridgeService extends EventEmitter {
       ),
       nativeDraft: this.editorDrafts?.read(id) || null,
       goal: goalReply.goal || null,
+      goalRevision: goalRevision(id, goalReply.goal),
       settings: this.settings.get(id) || null,
       modelSettingsRevision: modelSettingsRevision(this.settings.get(id)),
       turns: turns.data,
@@ -921,6 +924,7 @@ export class BridgeService extends EventEmitter {
       queue,
       nativeDraft: this.editorDrafts?.read(thread.id) || null,
       goal: goal || null,
+      goalRevision: goalRevision(thread.id, goal),
       approvals: this.approvalViews(thread.id).concat(savedApprovals)
     };
   }
@@ -1668,51 +1672,15 @@ export class BridgeService extends EventEmitter {
     return { threadId: id, turnId: current.id, status: 'stop_requested', goalPaused };
   }
 
-  async resumeGoal(id) {
-    checkId(id);
-    await this.attach(id);
-    const { goal } = await this.rpc.request('thread/goal/get', { threadId: id });
-    if (!goal || !['paused', 'blocked'].includes(goal.status))
-      throw new HttpError(409, 'This chat does not have a paused or blocked goal.');
-    await this.rpc.request('thread/goal/set', { threadId: id, status: 'active', origin: 'user' });
-    const current = await this.activeTurn(id);
-    if (current) return { threadId: id, turnId: current.id, status: 'goal_resumed' };
-    const result = await this.rpc.request('turn/start', {
-      threadId: id,
-      input: textInput(
-        'Resume work toward the existing active goal. Keep its full objective and verify completion before marking it complete.'
-      )
-    });
-    return { threadId: id, turnId: result.turn.id, status: 'goal_resumed' };
+  resumeGoal(id, body) {
+    return this.goal(id, { ...body, action: 'resume' });
   }
 
   async goal(id, body) {
-    checkId(id);
-    await this.attach(id);
-    if (body.action === 'delete') {
-      await this.rpc.request('thread/goal/clear', { threadId: id, origin: 'user' });
-    } else if (body.action === 'resume') return this.resumeGoal(id);
-    else if (body.action === 'pause') {
-      await this.rpc.request('thread/goal/set', { threadId: id, status: 'paused', origin: 'user' });
-      const current = await this.activeTurn(id);
-      if (current) await this.rpc.request('turn/interrupt', { threadId: id, turnId: current.id });
-    } else if (body.action === 'edit') {
-      checkText(body.objective);
-      if (
-        body.tokenBudget != null &&
-        (!Number.isSafeInteger(body.tokenBudget) || body.tokenBudget < 1)
-      )
-        throw new HttpError(400, 'Enter a positive token budget.');
-      await this.rpc.request('thread/goal/set', {
-        threadId: id,
-        objective: body.objective,
-        origin: 'user',
-        ...(body.tokenBudget != null ? { tokenBudget: body.tokenBudget } : {})
-      });
-    } else throw new HttpError(400, 'Unknown goal action.');
+    const result = await this.goalControls.change(id, body);
     this.threadStatuses.notify({ method: 'bridge/goalChanged', params: { threadId: id } });
     this.emit('event', { method: 'bridge/goalChanged', params: { threadId: id } });
-    return { threadId: id, status: body.action };
+    return result;
   }
 
   async setModelSettings(id, body) {

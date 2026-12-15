@@ -44,6 +44,33 @@ function fixture(t) {
   return { runtime, cipher, row, plan, save, stored };
 }
 
+test('maintenance persists its original goal revision before sending and never rebinds a lost reply', async (t) => {
+  const f = fixture(t),
+    attempts = [];
+  let revision = 'original';
+  const options = {
+    ...f,
+    force: true,
+    read: async () => ({
+      goal: { ...f.row.originalGoal, status: 'paused' },
+      goalRevision: revision,
+      turns: []
+    }),
+    request: async (_, url, body) => {
+      attempts.push({ body, stored: f.stored().targets[0].resumeGoalBody });
+      throw Error('Synthetic loss');
+    }
+  };
+  await resumeMaintenanceWork(options);
+  revision = 'newer';
+  await resumeMaintenanceWork(options);
+  assert.equal(attempts.length, 2);
+  for (const { body, stored } of attempts) {
+    assert.deepEqual(body, { requestId: 'original_goal_request', expectedRevision: 'original' });
+    assert.deepEqual(stored, body);
+  }
+});
+
 test('a lost goal-resume acknowledgement cannot become a new continuation under another request identity', async (t) => {
   const f = fixture(t),
     requests = [];

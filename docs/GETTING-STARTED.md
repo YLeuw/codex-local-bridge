@@ -25,6 +25,8 @@ Already using the PowerShell/source-managed version? Keep the existing installat
 
 If someone changes a scheduled message while you are editing it, the PC refuses the older edit or cancellation. Your unsaved text stays in the editor. Copy any changes you want to keep, close the editor and reopen the latest schedule before trying again.
 
+If you see **This goal changed**, reopen the goal and check its latest text, budget and status before trying again. The PC checks the goal before editing, pausing, resuming or deleting it. Avoid changing the same goal in VS Code at the same time. Codex can accept another change between the check and the update, and an identical replacement created in the same timestamp may look unchanged.
+
 If the connection drops while starting a chat, saving a schedule or changing a goal, check whether the change appears first. To retry, keep the same tab open and submit the same details again. The page reuses the original request ID so the PC can return a saved result. Reloading, signing out or changing the details can start a new request. If delivery remains uncertain, check the original chat or schedule before trying a different action.
 
 Open the saved private link and choose a conversation. **Send** starts a response; **Queue** adds the next instruction; **Steer** changes a running response when available; **Stop** interrupts it. Questions and approvals appear in the same view. VS Code remains your main editor.

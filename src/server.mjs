@@ -419,7 +419,7 @@ async function dispatchAction(req, method, url, getBody) {
     else if (match?.[2] === 'settings') {operation='settings:'+match[1];action=()=>('model' in b||'effort' in b)?service.setModelSettings(match[1],b):service.setPlanMode(match[1],b.planMode);}
     else if (match?.[2] === 'implement-plan') {operation='implement-plan:'+match[1];action=()=>service.implementPlan(match[1],b);}
     else if (match?.[2] === 'archive') {operation='archive:'+match[1];action=()=>service.archive(match[1]);}
-    else if (match?.[2] === 'resume-goal') { operation = `resume-goal:${match[1]}`; action = () => service.resumeGoal(match[1]); }
+    else if (match?.[2] === 'resume-goal') { operation = `resume-goal:${match[1]}`; action = () => service.resumeGoal(match[1],b); }
     else if (match?.[2] === 'attach') { operation = `attach:${match[1]}`; action = async () => { await service.attach(match[1]); return { threadId: match[1], status: 'attached' }; }; }
     else {
       const approval = /^\/api\/approvals\/([a-zA-Z0-9_-]+)$/.exec(url.pathname);

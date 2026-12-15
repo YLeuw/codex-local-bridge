@@ -69,7 +69,8 @@ try {
   const goalStopped=await rpc('thread/goal/get',{threadId});assert.equal(goalStopped.goal.status,'paused');
   test('Web Stop interrupts the real running IDE-side turn',{threadId,turnId:activeTurn,status:aborted.params.turn.status});
   test('Web Stop pauses an active goal before interrupting, preventing automatic restart',{threadId,goalStatus:goalStopped.goal.status});
-  const resumed=await api(`/api/threads/${threadId}/resume-goal`,{requestId:requestId()});
+  const {goalRevision}=await api(`/api/threads/${threadId}`);
+  const resumed=await api(`/api/threads/${threadId}/resume-goal`,{requestId:requestId(),expectedRevision:goalRevision});
   assert.equal(resumed.status,'goal_resumed');activeTurn=resumed.turnId;
   const resumedGoal=await rpc('thread/goal/get',{threadId});assert.equal(resumedGoal.goal.status,'active');
   assert.equal(resumedGoal.goal.objective,goalStopped.goal.objective);

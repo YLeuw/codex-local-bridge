@@ -14,6 +14,7 @@ try {
   const failures = [];
   for (const scenario of [
     'edit-retry',
+    'edit-replaced',
     'pause-navigation-retry',
     'resume-retry',
     'delete-retry',
@@ -71,6 +72,7 @@ try {
         controlled: true,
 
         activeTurn: null,
+        goalRevision: 'version-' + id + marker,
         goal: {
           objective: 'Original ' + id + marker,
           status: action === 'resume' ? 'paused' : 'active',
@@ -137,6 +139,8 @@ try {
               if (!receipts.has(f.body.requestId)) receipts.set(f.body.requestId, request);
               if (attempts.length === 1) {
                 first.resolve(f.id);
+                if (scenario === 'edit-replaced')
+                  return send({ id: f.id, status: 409, code: 'goal_revision_conflict', error: 'Goal changed' });
                 if (held) return;
                 if (scenario === 'edit-confirmed-new-intent')
                   return send({ id: f.id, result: { threadId: 'a', status: 'edit' } });
@@ -187,6 +191,11 @@ try {
           : page.locator('#' + action + '-goal');
       await page.locator('#goal-summary').filter({ hasText: 'Original a' }).waitFor();
       await edit();
+      if (scenario === 'edit-replaced') {
+        marker = ' replaced';
+        await push();
+        await page.locator('#goal-summary').filter({ hasText: 'Original a replaced' }).waitFor({ state: 'attached' });
+      }
       await button.click();
       await observe(first.promise);
       const id = await first.promise;
@@ -195,8 +204,13 @@ try {
         '/api/threads/a/' + (action === 'resume' ? 'resume-goal' : 'goal')
       );
       assert.ok(attempts[0].body.requestId);
+      assert.equal(attempts[0].body.expectedRevision, 'version-a');
       if (action !== 'resume') assert.equal(attempts[0].body.action, action);
-      if (scenario === 'edit-confirmed-new-intent') {
+      if (scenario === 'edit-replaced') {
+        await page.locator('#goal-error').filter({ hasText: 'Goal changed' }).waitFor();
+        assert.equal(await page.locator('#goal-text').inputValue(), 'Edited a');
+        assert.equal(attempts.length, 1);
+      } else if (scenario === 'edit-confirmed-new-intent') {
         await page.locator('#goal-dialog').waitFor({ state: 'hidden' });
         await edit();
         await button.click();

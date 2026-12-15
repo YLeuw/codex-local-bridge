@@ -66,6 +66,15 @@ export async function resumeMaintenanceWork({
       const wasGoal = row.originalGoal?.status === 'active';
       if (wasGoal && current.goal?.objective !== row.originalGoal.objective)
         throw Error('The original goal changed; automatic restoration was withheld.');
+      if (
+        wasGoal &&
+        ['createdAt', 'tokenBudget'].some(
+          (field) =>
+            Object.hasOwn(row.originalGoal, field) &&
+            (row.originalGoal[field] ?? null) !== (current.goal?.[field] ?? null)
+        )
+      )
+        throw Error('The original goal changed. Review it before resuming.');
       if (wasGoal && current.goal?.status === 'blocked')
         throw Error('The native goal became blocked; human review is required.');
       if (
@@ -124,6 +133,9 @@ export async function resumeMaintenanceWork({
           (endpoint === '/resume-goal' ? row.resumeRequestId : row.continuationRequestId)
       )
         throw Error('Original recovery identity is missing.');
+      // The persisted request body is immutable once dispatch is possible.
+      if (wasGoal && !row.resumeAttemptAt && !body.expectedRevision && current.goalRevision)
+        body.expectedRevision = current.goalRevision;
       row.status = 'resume_requested';
       row.resumeAttemptAt = new Date(now).toISOString();
       save(plan);

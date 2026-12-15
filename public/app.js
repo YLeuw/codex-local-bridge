@@ -837,7 +837,7 @@ $('resume-goal').onclick = async () => {
   const thread=state.threadId, generation=viewGeneration;
   const current=()=>thread===state.threadId&&generation===viewGeneration;
   try {
-    await formAttempts.submit(`/api/threads/${thread}/resume-goal`, {}, {current,entity:'goal:'+thread});
+    await formAttempts.submit(`/api/threads/${thread}/resume-goal`, {expectedRevision:state.detail?.goalRevision}, {current,entity:'goal:'+thread});
     if(!current())return;
     notice('Goal resumed on your PC.'); await refreshDetail();
   } catch (e) { if(current())notice(e.message, true); }
