@@ -34,6 +34,7 @@ function bootFixture(responses) {
   };
   const context = vm.createContext({
     AbortController,
+    formAttempts: { cleared: false, clear() { this.cleared = true; } },
     URLSearchParams,
     fetch: async () => {
       const response = responses[Math.min(reads++, responses.length - 1)];
@@ -112,6 +113,7 @@ test('a genuinely expired phone cookie switches to sign-in instead of retrying a
   const f = bootFixture([{ status: 401, body: { error: 'Connect using your access code.' } }]);
   await f.context.boot();
   assert.equal(f.element('login').hidden, false);
+  assert.equal(f.context.formAttempts.cleared, true);
   assert.equal(f.element('app').hidden, true);
   assert.equal(f.timers.size, 0);
 });
