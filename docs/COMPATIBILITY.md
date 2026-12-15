@@ -22,6 +22,19 @@ Queue inspector discovery is isolated in `editor-owner/native-discovery.cjs`; in
 
 ## Versioned evidence
 
+The upstream job runs on proposed changes and on Tuesdays at 06:17 UTC once the workflow is on the default branch. The weekly run uses only two disposable runners, Windows and Linux, each limited to ten minutes. It probes one to four pinned targets from the manifest. Run `node scripts/check-upstream.mjs --targets` to see the list. Successful reports remain available for 14 days. The checks do not install updates on your PC.
+
+The repository maintainer triages failed probes. Check the affected platform and method in Actions, reproduce with the same version, and withhold the affected compatibility claim until the failing case passes. An installation or integrity failure leaves the version unverified. A failed probe does not remotely change running installations.
+
+| Failed capability | Practical consequence and fallback |
+| --- | --- |
+| Initialization, account or history read | Treat live status as unverified. Check the conversation in the original editor. |
+| Queue mutation or queue change events | Check the native queue before retrying. An absent update cannot confirm that a prompt was unsent. |
+| Start, Steer, Stop or turn events | Check which turn is active in the editor before issuing another command. |
+| Approval or question methods | Answer in the original app when the Bridge cannot confirm the exact request. |
+| Goal methods | Review and change the goal in the original app until the matching contract passes. |
+| Native draft or editor controls | These need separate editor evidence. A passing CLI probe cannot establish native write access. |
+
 The maintained targets are in [compatibility-targets.json](compatibility-targets.json). [CI](../.github/workflows/ci.yml) separately installs Codex CLI **0.173.0-alpha.4.1** and **0.174.0-alpha.17** with their pinned npm integrities, checks the same 15 request contracts plus approval/event methods against each exported experimental schema, and initializes an isolated read-only stdio connection for each version on Windows and Linux. It does not enqueue a prompt, invoke a model or use a signed-in account. Each platform run uploads a separate sanitized report for each version, containing its schema digest, exact CLI version and checked methods.
 
 Native editor evidence is narrower: Bridge source `66db8e6` was observed on Windows 10 build 19045 x64, VS Code **1.149.0**, official Codex extension **26.1123.101703**, CLI **0.173.0-alpha.4.1**, owner companion **1.0.0** and controls companion **1.3.1**. Conversation/queue reads and an unchanged-caption edit round-tripped through the live native coordinator, preserving message identities. This is one local combination, not a clean-machine test or certification of every control. The source packages now carry owner **1.1.0** and controls **1.6.1**; isolated package tests verify their contents, not activation inside that editor. An earlier text-only renderer probe on extension **26.1123.101703** exercised multiline replacement, stale-revision refusal and intentional clearing. These historical observations are separate from the current candidate. With VS Code **1.149.0**, official extension **26.1201.41126**, its bundled CLI **0.174.0-alpha.17** and controls **1.6.0**, an isolated editor and source web service have also exercised WebKit draft write/reopen/clear, refusal of a newer native edit, pending and settled PNG attachment blocking, and encrypted phone-photo draft reopen/removal through the real HTTP routes. These checks cover that isolated combination; they do not establish deployment, physical Safari, clean-Windows or future-version acceptance.

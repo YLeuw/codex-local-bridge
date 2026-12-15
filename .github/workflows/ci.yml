@@ -5,15 +5,19 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+  schedule:
+    - cron: '17 6 * * 2'
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   application:
+    if: github.event_name != 'schedule'
     uses: ./.github/workflows/windows-application.yml
   test:
+    if: github.event_name != 'schedule'
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -38,6 +42,7 @@ jobs:
       - run: npm run build:crypto
       - run: git diff --exit-code -- public/wire.js public/channel-crypto.js
   browser:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -75,6 +80,7 @@ jobs:
       - run: node scripts/device-browser-check.mjs --webkit
       - run: node scripts/phone-recovery-browser-check.mjs
   secrets:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -120,18 +126,14 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Install exact declared upstreams without lifecycle scripts
+      - name: Probe declared targets in disposable directories
         shell: bash
         run: |
           set -euo pipefail
-          for version in 0.173.0-alpha.4.1 0.174.0-alpha.17; do
+          node scripts/check-upstream.mjs --targets > "$RUNNER_TEMP/declared-targets.txt"
+          mapfile -t targets < "$RUNNER_TEMP/declared-targets.txt"
+          for version in "${targets[@]}"; do
             npm install --prefix "$RUNNER_TEMP/codex-probe-$version" --ignore-scripts --no-audit --no-fund "@openai/codex@$version"
-          done
-      - name: Check both protocol targets and isolated read-only transports
-        shell: bash
-        run: |
-          set -euo pipefail
-          for version in 0.173.0-alpha.4.1 0.174.0-alpha.17; do
             node scripts/check-upstream.mjs --codex "$RUNNER_TEMP/codex-probe-$version/node_modules/@openai/codex/bin/codex.js" --lock "$RUNNER_TEMP/codex-probe-$version/package-lock.json" --output "$RUNNER_TEMP/upstream-$version.json"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -139,3 +141,4 @@ jobs:
           name: upstream-${{ matrix.os }}
           path: ${{ runner.temp }}/upstream-*.json
           if-no-files-found: error
+          retention-days: 14
