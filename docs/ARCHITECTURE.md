@@ -4,6 +4,8 @@ This map describes the maintained source Git checkout. Source and test links ref
 
 ## Ownership and transport
 
+The relay inspects complete JSONL records and forwards their original bytes, including CRLF and an unterminated final fragment. It filters replies to Bridge requests and may synthesize shared-editor results. A stalled phone mirror can reconnect independently of native input and output. The hub refuses new controls at 128 outstanding requests per connection. If native replies are still missing after hub timeouts, the relay also caps its own pending IDs at 128 and disconnects the mirror on overflow. Check the original chat before retrying an uncertain action.
+
 The editor relay remembers chats across connection drops. On reconnect, its history restores unclaimed routes and leaves another connected editor's routes alone. A successful native start, fork or resume can claim a chat again. This ordering depends on both relay and server understanding the reconnect marker. An older relay needs a new editor session after updating. A route identifies the editor connection only and does not establish the signed-in account.
 
 A normal VS Code session keeps its native Codex process. The companion selects the executable belonging to the installed official extension and starts a stdio relay for future native connections. The relay forwards native input/output and branches events and narrowly routed controls to Bridge. A separate local app-server backend supports explicit phone fallback and the isolated Bridge editor.

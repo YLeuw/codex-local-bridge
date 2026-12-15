@@ -38,7 +38,7 @@ test('real owner relay recovers pending questions across a dropped channel witho
     const resolved=await fs.realpath(directory);if(path.dirname(resolved)!==await fs.realpath(RUNTIME)||!path.basename(resolved).startsWith('owner-replay-test-'))throw Error('Unexpected cleanup path');await fs.rm(resolved,{recursive:true,force:true,maxRetries:5,retryDelay:100});
   });
   await fs.mkdir(path.join(directory,'src'));await fs.mkdir(path.join(directory,'runtime'));
-  for(const name of ['owner-proxy.mjs','shared-editor.mjs','rpc.mjs','version.mjs','config.mjs','item-history.mjs','pending-native-requests.mjs'])await fs.copyFile(path.join(ROOT,'src',name),path.join(directory,'src',name));
+  for(const name of ['owner-proxy.mjs','native-records.mjs','shared-editor.mjs','rpc.mjs','version.mjs','config.mjs','item-history.mjs','pending-native-requests.mjs'])await fs.copyFile(path.join(ROOT,'src',name),path.join(directory,'src',name));
   await fs.copyFile(path.join(ROOT,'package.json'),path.join(directory,'package.json'));
   await fs.writeFile(path.join(directory,'native.mjs'),nativeSource);
   await fs.writeFile(path.join(directory,'runtime/config.json'),JSON.stringify({codexPath:process.execPath,workspaces:[directory],backendHost:'127.0.0.1',backendPort:server.address().port,webHost:'127.0.0.1',webPort:server.address().port}));
@@ -90,4 +90,17 @@ test('real owner relay recovers pending questions across a dropped channel witho
   assert.deepEqual(output.find(m=>m.method==='fixture/answered').params,{requestId:'0',result:{permissions:{},scope:'turn'}});
   assert.deepEqual(output.filter(m=>m.method==='item/permissions/requestApproval').map(m=>m.id),[0,'0']);
   assert.equal(replacementService.approvals.size,0);
+  // Simulate a peer that has already timed out 128 controls while the
+  // native process still has not returned their replies.
+  const previous=replacementHub.routes.get('fixture');
+  const fresh=once(replacementHub,'requestsSnapshot',{signal:AbortSignal.timeout(6000)});
+  for(let id=1;id<=129;id++)
+    previous.ws.send(JSON.stringify({type:'request',id,method:'fixture/noanswer',params:{}}));
+  await fresh;
+  assert.notEqual(replacementHub.routes.get('fixture'),previous);
+  assert.equal((await request('fixture/pid')).pid,nativePid);
+  const control=await replacementRpc.request('fixture/pid',{threadId:'fixture'},3000);
+  assert.equal(control.pid,nativePid);
+  await request('fixture/pid');
+  assert.equal(output.some(message=>String(message.id).startsWith('bridge_')),false);
 });

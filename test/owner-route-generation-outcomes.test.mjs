@@ -57,6 +57,25 @@ test('a reconnecting mirror restores its free chats without stealing an active e
   assert.notEqual(f.rpc.epochFor('target'), lifetime);
 });
 
+test('a stalled editor has bounded control requests and frees capacity after replies', {timeout: 10000}, async t=>{
+  const f=await fixture(t);
+  const editor=await f.connect('stalled',['target']);
+  const frames=[];
+  editor.on('message', raw=>{
+    const frame=JSON.parse(raw);
+    frames.push(frame.params.index);
+    editor.send(JSON.stringify({type:'reply',id:frame.id,result:frame.params.index}));
+  });
+  const send=index=>f.rpc.request('fixture/read',{threadId:'target',index},3000);
+  // Enqueue one burst before the socket can deliver its first response.
+  const results=await Promise.allSettled(Array.from({length:129},(_,index)=>send(index)));
+  assert.equal(results[128].status,'rejected');
+  assert.match(results[128].reason.message,/busy/i);
+  assert.deepEqual(frames,Array.from({length:128},(_,index)=>index));
+  assert.deepEqual(results.slice(0,128).map(r=>r.value),frames);
+  assert.equal(await send(129),129);
+});
+
 test('A-B-A route replacement creates a new per-thread lifetime without changing unrelated routes', { timeout: 3000 }, async t => {
   const f = await fixture(t), a = await f.connect('synthetic-A', ['target', 'unrelated']);
   const first = f.rpc.epochFor('target'), unrelated = f.rpc.epochFor('unrelated');

@@ -85,6 +85,7 @@ export function installSharedEditor({child,output,nativeRequests,initializeParam
   output.removeListener('line',originalLine);
   output.on('line',line=>{
     let m;try{m=JSON.parse(line);}catch{return originalLine(line);}
+    if(!m || typeof m!=='object')return originalLine(line);
     const request=nativeRequests.get(String(m.id));
     if(request?.method==='thread/resume' && m.error && /active writer|writer lock|another app/i.test(m.error.message)){
       shared.adopt({id:m.id,...request}).then(adopted=>{

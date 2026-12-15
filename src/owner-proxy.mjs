@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline';
+import {nativeRecords} from './native-records.mjs';
 import crypto from 'node:crypto';
 import {spawn} from 'node:child_process';
 import WebSocket from 'ws';
 import {installSharedEditor} from './shared-editor.mjs';
-import {PendingNativeRequests} from './pending-native-requests.mjs';
+import {MAX_EDITOR_CONTROLS,PendingNativeRequests} from './pending-native-requests.mjs';
 import {ROOT,RUNTIME,loadConfig,secrets,webUrl,safeEnv} from './config.mjs';
 
 const native=process.env.CODEX_BRIDGE_NATIVE_CLI;
@@ -37,6 +37,7 @@ if(relay){
   };
   const observe=line=>{
     let m;try{m=JSON.parse(line);}catch{return;}
+    if(!m || typeof m!=='object')return;
     pendingQuestions.observe(m);
     if(m.id!==undefined && !m.method){
       const key=String(m.id),request=pending.get(key);
@@ -52,18 +53,18 @@ if(relay){
     send({type:'native',message:m});
   };
   // Responses to Bridge-injected IDs are removed from the editor's output.
-  // Other JSONL records retain their content and order with LF line endings.
-  const output=readline.createInterface({input:child.stdout,crlfDelay:Infinity});
+  // Only synthesized shared-editor records need a new delimiter.
+  const output=nativeRecords(child.stdout);
   output.on('line',line=>{
     let intercepted=false;
     try{const m=JSON.parse(line);intercepted=!m.method && String(m.id).startsWith(prefix);}catch{}
     observe(line);
-    if(!intercepted && !process.stdout.write(line+'\n'))child.stdout.pause();
+    if(!intercepted && !process.stdout.write(Buffer.isBuffer(line)?line:line+'\n'))child.stdout.pause();
   });
   process.stdout.on('drain',()=>child.stdout.resume());
-  readline.createInterface({input:process.stdin,crlfDelay:Infinity}).on('line',line=>{
+  nativeRecords(process.stdin).on('line',line=>{
     try{const m=JSON.parse(line);if(m.id!==undefined && m.method)nativeRequests.set(String(m.id),{method:m.method,params:m.params});if(m.method==='initialize')initializeParams=m.params;}catch{}
-    if(!child.stdin.write(line+'\n'))process.stdin.pause();
+    if(!child.stdin.write(line))process.stdin.pause();
   });
   child.stdin.on('drain',()=>process.stdin.resume());
   process.stdin.on('end',()=>{finished=true;clearTimeout(retry);socket?.close();child.stdin.end();});
@@ -98,8 +99,12 @@ if(relay){
     });
     ws.on('error',()=>{});
     ws.on('message',data=>{
+      if(ws.readyState!==WebSocket.OPEN || socket!==ws)return;
       let frame;try{frame=JSON.parse(data.toString());}catch{return;}
       if(frame.type==='request'){
+        // Retire only the mirror. Never replay unanswered controls or leak
+        // late injected replies onto the native editor's stream.
+        if(pending.size>=MAX_EDITOR_CONTROLS){ws.terminate();return;}
         const id=prefix+(++sequence);pending.set(id,frame.id);
         child.stdin.write(JSON.stringify({id,method:frame.method,params:frame.params})+'\n');
       }else if(frame.type==='answer')child.stdin.write(JSON.stringify({id:frame.id,...(frame.error?{error:frame.error}:{result:frame.result})})+'\n');
