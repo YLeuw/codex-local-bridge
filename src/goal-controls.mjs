@@ -129,6 +129,13 @@ export class GoalControls {
     this.#pending.set(id, pending);
     try {
       return await pending;
+    } catch (error) {
+      // Once a mutation leaves the Bridge, even a failed follow-up read
+      // can mean the goal changed without its turn being confirmed.
+      if (!dispatched || error?.code === 'delivery_unknown') throw error;
+      const failure = uncertain();
+      failure.cause = error;
+      throw failure;
     } finally {
       if (this.#pending.get(id) === pending) this.#pending.delete(id);
     }

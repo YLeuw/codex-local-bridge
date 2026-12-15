@@ -139,3 +139,27 @@ test('a replaced goal after native activation cannot start a response', async (t
     ['thread/goal/set']
   );
 });
+
+for (const failure of ['thread/goal/set', 'activeTurn', 'turn/start']) {
+  test('resume reports uncertain delivery on lost ' + failure + ' after dispatch', async (t) => {
+    const { service, rpc, calls, expectedRevision } = fixture(t, 'paused');
+    const request = rpc.request;
+    rpc.request = async (method, params) => {
+      const result = await request(method, params);
+      if (method === failure) throw Error('Synthetic transport failure');
+      return result;
+    };
+    if (failure === 'activeTurn')
+      service.activeTurn = async () => {
+        throw Error('Synthetic read failure');
+      };
+    await assert.rejects(service.resumeGoal('chat', { expectedRevision }), {
+      status: 503,
+      code: 'delivery_unknown'
+    });
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      failure === 'turn/start' ? ['thread/goal/set', 'turn/start'] : ['thread/goal/set']
+    );
+  });
+}
