@@ -82,18 +82,46 @@ export class Journal extends EventEmitter {
       });
     }
   }
+  verifySnapshot({ records, bytes, original }) {
+    try {
+      const current = readReceiptFile(this.file, { cipher: this.cipher });
+      if (
+        current.records !== records ||
+        current.bytes !== bytes ||
+        current.entries.size !== this.entries.size ||
+        (original && current.cryptoTail !== this.cryptoTail)
+      )
+        throw Error('Receipt file identity changed.');
+      // Check one record at a time instead of building two full serialized
+      // copies of the journal. Iteration order also determines recovery order.
+      const expected = this.entries.values();
+      for (const entry of current.entries.values()) {
+        if (JSON.stringify(entry) !== JSON.stringify(expected.next().value))
+          throw Error('Receipt storage changed outside its writer; compaction refused.');
+      }
+      return current.cryptoTail;
+    } catch (cause) {
+      throw this.failWrite(cause);
+    }
+  }
   compact() {
     if (this.compacting) return this.compacting;
     const task = this.writing.then(async () => {
       this.assertWritable();
-      const current = readReceiptFile(this.file, { cipher: this.cipher });
-      if (JSON.stringify([...current.entries]) !== JSON.stringify([...this.entries]))
-        throw Error('Receipt storage changed outside its writer; compaction refused.');
-      const bytes = await writeReceiptSnapshot(this.file, this.entries.values(), {
-        cipher: this.cipher
-      });
-      if (this.cipher)
-        this.cryptoTail = readReceiptFile(this.file, { cipher: this.cipher }).cryptoTail;
+      const original = { records: this.records, bytes: this.bytes, original: true };
+      this.verifySnapshot(original);
+      let bytes;
+      try {
+        bytes = await writeReceiptSnapshot(this.file, this.entries.values(), {
+          cipher: this.cipher
+        });
+      } catch (cause) {
+        // A failed rename may still have installed a new encrypted chain.
+        // Only a verified unchanged original permits the next queued write.
+        this.verifySnapshot(original);
+        throw cause;
+      }
+      this.cryptoTail = this.verifySnapshot({ records: this.entries.size, bytes, original: false });
       const before = this.records;
       this.records = this.entries.size;
       this.bytes = bytes;
