@@ -2,6 +2,12 @@
 
 Use this guide to diagnose a local installation, update it safely, manage its data, or remove phone access.
 
+## When a receipt cannot be saved
+
+If the PC reports `receipt_unavailable`, it could not prepare the initial receipt and did not send the action. Check local storage health before trying again.
+
+If it reports `delivery_unknown`, the action may already have reached Codex. Check the original chat and its queue before submitting anything new. Keep the receipt files intact. After an ambiguous disk write, the Bridge blocks further writes until the stored records can be verified again. A failure preparing an encrypted record before a disk write does not invalidate unrelated receipts.
+
 ## Connection pressure during heavy output
 
 An overloaded phone connection can close and reconnect to refresh its view. Closing that connection does not stop local Codex work. An uncertain control is not automatically repeated; reconcile its original receipt before deciding whether to send another action.
