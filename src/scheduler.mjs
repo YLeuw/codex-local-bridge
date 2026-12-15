@@ -3,11 +3,14 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { Temporal } from '@js-temporal/polyfill';
 import { HttpError } from './journal.mjs';
+import { auditHash } from './schedule-integrity.mjs';
 import { checkId, checkText } from './service.mjs';
 
 export const DEFAULT_TIME_ZONE = 'Europe/Amsterdam';
 const STEER_GRACE_MS = 60000;
 const copy = value => structuredClone(value);
+// Existing signed jobs need a stable token without rewriting their audit on read.
+const revisionOf = job => typeof job.revision === 'string' && job.revision ? job.revision : auditHash(job);
 export const deliveryId = id => `scheduled_${id}`;
 
 export function scheduleTime(local, zone = DEFAULT_TIME_ZONE, now = Date.now(), {immediate=false} = {}) {
@@ -46,6 +49,7 @@ export class MessageScheduler extends EventEmitter {
         } else {
           job.status = 'unknown'; job.error = 'Delivery was interrupted. Check the chat before scheduling this message again.';
         }
+        job.revision = crypto.randomUUID();
         changed = true;
       }
       if (changed) this.save();
@@ -70,7 +74,7 @@ export class MessageScheduler extends EventEmitter {
         const ap = a.status === 'scheduled' || a.status === 'dispatching';
         const bp = b.status === 'scheduled' || b.status === 'dispatching';
         return ap !== bp ? (ap ? -1 : 1) : ap ? a.dueAt.localeCompare(b.dueAt) : b.createdAt.localeCompare(a.createdAt);
-      }).map(j => ({ ...copy(j), waitingForPc: j.status === 'scheduled' && Date.parse(j.dueAt) <= this.now() && !this.ready(j), waitingForEditor:Boolean(this.prepare&&j.status==='scheduled'&&Date.parse(j.dueAt)<=this.now()&&!this.prepared.has(j.id)) }));
+      }).map(j => ({ ...copy(j), revision: revisionOf(j), waitingForPc: j.status === 'scheduled' && Date.parse(j.dueAt) <= this.now() && !this.ready(j), waitingForEditor:Boolean(this.prepare&&j.status==='scheduled'&&Date.parse(j.dueAt)<=this.now()&&!this.prepared.has(j.id)) }));
   }
 
   get(id) {
@@ -93,16 +97,27 @@ export class MessageScheduler extends EventEmitter {
   create(input,context) {
     if ([...this.jobs.values()].filter(j => ['scheduled','dispatching'].includes(j.status)).length >= 100) throw new HttpError(409, 'There are already 100 pending messages. Cancel one before adding another.');
     const fields = this.fields(input);
-    const job = { id: crypto.randomUUID(), ...fields, status: 'scheduled', createdAt: new Date(this.now()).toISOString() };
+    const job = { id: crypto.randomUUID(), revision: crypto.randomUUID(), ...fields, status: 'scheduled', createdAt: new Date(this.now()).toISOString() };
     this.jobs.set(job.id, job);
     try { this.save(context); } catch (e) { this.jobs.delete(job.id); throw e; }
     this.changed(job); return copy(job);
   }
 
+  // Called inside the journal action, synchronously with the mutation. A replay
+  // of a completed request must return its original receipt without rechecking.
+  applyWebChange(id, input, context) {
+    if (input.expectedRevision !== revisionOf(this.get(id))) {
+      throw new HttpError(409, 'Refresh scheduled messages and review the latest version before trying again.', 'schedule_revision_conflict');
+    }
+    if (context.kind === 'cancel') return this.cancel(id, context);
+    if (context.kind === 'update') return this.update(id, input, context);
+    throw new HttpError(400, 'Unknown schedule action.');
+  }
+
   update(id, input,context) {
     const previous = this.get(id);
     if (previous.status !== 'scheduled') throw new HttpError(409, 'This message has already started delivery and cannot be edited.');
-    const job = { ...previous, ...this.fields({ ...input, threadId: previous.threadId, threadTitle: previous.threadTitle }), updatedAt: new Date(this.now()).toISOString() };
+    const job = { ...previous, ...this.fields({ ...input, threadId: previous.threadId, threadTitle: previous.threadTitle }), revision: crypto.randomUUID(), updatedAt: new Date(this.now()).toISOString() };
     this.jobs.set(id, job);
     try { this.save(context); } catch (e) { this.jobs.set(id, previous); throw e; }
     this.prepared.delete(id);this.prepareRetry.delete(id);
@@ -113,7 +128,7 @@ export class MessageScheduler extends EventEmitter {
     const previous = this.get(id);
     if (previous.status === 'cancelled') return previous;
     if (previous.status !== 'scheduled') throw new HttpError(409, 'This message has already started delivery. Check the chat before taking another action.');
-    const job = { ...previous, status: 'cancelled', cancelledAt: new Date(this.now()).toISOString() };
+    const job = { ...previous, revision: crypto.randomUUID(), status: 'cancelled', cancelledAt: new Date(this.now()).toISOString() };
     this.jobs.set(id, job);
     try { this.save(context); } catch (e) { this.jobs.set(id, previous); throw e; }
     this.prepared.delete(id);this.prepareRetry.delete(id);
@@ -133,6 +148,7 @@ export class MessageScheduler extends EventEmitter {
         // A preceding awaited dispatch may have allowed an edit or cancellation.
         if (this.jobs.get(job.id) !== job || job.status !== 'scheduled' || Date.parse(job.dueAt) > this.now()) continue;
         if (job.mode === 'steer' && this.now() - Date.parse(job.dueAt) > STEER_GRACE_MS) {
+          job.revision = crypto.randomUUID();
           job.status = 'failed'; job.error = 'The PC was over a minute late. Steer was not sent.'; this.save(); this.changed(job); continue;
         }
         if (this.prepare) {
@@ -148,9 +164,15 @@ export class MessageScheduler extends EventEmitter {
         }
         if (!this.ready(job)) continue;
         this.prepareRetry.delete(job.id);
+        const previousRevision = job.revision;
+        job.revision = crypto.randomUUID();
         job.status = 'dispatching'; job.dispatchingAt = new Date(this.now()).toISOString();
         try { this.save(); }
-        catch (e) { job.status = 'scheduled'; delete job.dispatchingAt; throw e; }
+        catch (e) {
+          if (previousRevision === undefined) delete job.revision;
+          else job.revision = previousRevision;
+          job.status = 'scheduled'; delete job.dispatchingAt; throw e;
+        }
         this.changed(job);
         try {
           job.result = await this.deliver(copy(job), deliveryId(job.id));
@@ -160,6 +182,7 @@ export class MessageScheduler extends EventEmitter {
           job.error = String(e.message).slice(0, 1500);
         }
         this.prepared.delete(job.id);this.prepareRetry.delete(job.id);
+        job.revision = crypto.randomUUID();
         this.save(); this.changed(job);
       }
     } finally { this.running = false; this.emit('idle'); }

@@ -334,7 +334,7 @@ async function dispatchAction(req, method, url, getBody) {
     } else {
       operation = `schedule:${scheduleMatch[2]}:${scheduleMatch[1]}`;
       const context={kind:scheduleMatch[2],requestId:b.requestId,source:clientSurface(req)};
-      action = () => scheduleReceipt(scheduleMatch[2] === 'cancel' ? scheduler.cancel(scheduleMatch[1],context) : scheduler.update(scheduleMatch[1], b,context));
+      action = () => scheduleReceipt(scheduler.applyWebChange(scheduleMatch[1], b, context));
     }
     return await journal.run(b.requestId, operation, b, action, clientSurface(req));
   }
