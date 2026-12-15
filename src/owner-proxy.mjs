@@ -19,7 +19,7 @@ let finished=false,retry,socket,attempt=0,version='',initialized=false;
 if(relay){
   const ownerId=crypto.randomUUID(),prefix='bridge_'+crypto.randomUUID()+'_',pending=new Map(),nativeRequests=new Map(),threads=new Set();
   const pendingQuestions=new PendingNativeRequests();
-  let sequence=0;
+  let sequence=0, connectedBefore=false;
   let sharedEditor,initializeParams;
   // The mirror is auxiliary. Retiring it must leave the child's transport alone.
   child.stdin.on('error',()=>{});
@@ -30,7 +30,11 @@ if(relay){
     if(socket.bufferedAmount>=8*1024*1024){socket.terminate();return;}
     socket.send(JSON.stringify(frame));
   };
-  const claim=id=>{if(typeof id==='string' && !threads.has(id)){threads.add(id);send({type:'claim',threadId:id});}};
+  const claim=(id,fresh=false)=>{
+    if(typeof id!=='string' || (!fresh && threads.has(id)))return;
+    threads.add(id);
+    send({type:'claim',threadId:id});
+  };
   const observe=line=>{
     let m;try{m=JSON.parse(line);}catch{return;}
     pendingQuestions.observe(m);
@@ -38,7 +42,7 @@ if(relay){
       const key=String(m.id),request=pending.get(key);
       if(request){pending.delete(key);send({type:'reply',id:request,...(m.error?{error:m.error}:{result:m.result})});return;}
       const requestInfo=nativeRequests.get(key),method=requestInfo?.method;nativeRequests.delete(key);
-      if(!m.error && ['thread/start','thread/resume','thread/fork'].includes(method))claim(m.result?.thread?.id);
+      if(!m.error && ['thread/start','thread/resume','thread/fork'].includes(method))claim(m.result?.thread?.id,true);
       if(!m.error && requestInfo?.params?.threadId && /^(?:thread\/(?:queue\/(?:add|update|delete|start|clear|reorder)|goal\/(?:set|clear)|settings\/update)|turn\/(?:start|steer|interrupt))$/.test(method))send({type:'native',message:{method:'bridge/ownerMutation',params:{threadId:requestInfo.params.threadId,method}}});
       if(method==='initialize' && !m.error){version=m.result?.userAgent || '';initialized=true;sharedEditor=installSharedEditor({child,output,nativeRequests,initializeParams});connect();}
       return;
@@ -86,7 +90,12 @@ if(relay){
       }
     }
     const ws=socket=new WebSocket(webUrl(config).replace('http:','ws:')+'/api/owner',{headers:{Authorization:'Bearer '+secrets().backendToken},handshakeTimeout:5000,perMessageDeflate:false,maxPayload:64*1024*1024});
-    ws.on('open',()=>{attempt=0;ws.send(JSON.stringify({type:'hello',ownerId,version,threads:[...threads],requests:pendingQuestions.snapshot(),requestsComplete:pendingQuestions.complete}));});
+    ws.on('open',()=>{
+      attempt=0;
+      ws.send(JSON.stringify({type:'hello',ownerId,version,reconnecting:connectedBefore,
+        threads:[...threads],requests:pendingQuestions.snapshot(),requestsComplete:pendingQuestions.complete}));
+      connectedBefore=true;
+    });
     ws.on('error',()=>{});
     ws.on('message',data=>{
       let frame;try{frame=JSON.parse(data.toString());}catch{return;}
