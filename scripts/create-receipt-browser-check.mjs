@@ -35,7 +35,8 @@ try {
     });
     try {
       const page = await context.newPage();
-      page.setDefaultTimeout(5000);
+      // Use Playwright's actionability budget for UI setup. The encrypted
+      // request and reconnect observations have their own bounded deadlines.
       const errors = [],
         requests = [],
         receipts = new Map();
@@ -232,7 +233,7 @@ try {
         }
         if (scenario === 'reopened') {
           await field('new-dialog').waitFor({ state: 'hidden' });
-          await field('new-chat').click({ timeout: 15000 });
+          await field('new-chat').click();
         }
         if (['reopened', 'edited'].includes(scenario)) {
           await field('first-message').fill('Newer instruction');

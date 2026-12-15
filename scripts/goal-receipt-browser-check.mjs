@@ -33,7 +33,7 @@ try {
     });
     try {
       const page = await context.newPage();
-      page.setDefaultTimeout(5000);
+      // Browser setup is separate from the five-second request observation.
 
       const [action] = scenario.split('-');
       const attempts = [],
