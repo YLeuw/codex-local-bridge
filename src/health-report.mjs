@@ -170,6 +170,16 @@ function storageReport(input) {
   }
   if (Object.values(categories).reduce((sum, value) => sum + value.bytes, 0) !== input.totalBytes)
     return undefined;
+  const forecast = input.backupForecast;
+  const backupForecast =
+    !input.incomplete &&
+    !input.skipped &&
+    count(forecast?.sourceBytes) &&
+    forecast.sourceBytes > 0 &&
+    forecast.sourceBytes <= input.totalBytes &&
+    ['insufficient', 'low', 'room', 'unknown'].includes(forecast.space)
+      ? { sourceBytes: forecast.sourceBytes, space: forecast.space }
+      : undefined;
   const inspectedAt =
     typeof input.inspectedAt === 'string' &&
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(input.inspectedAt) &&
@@ -180,6 +190,7 @@ function storageReport(input) {
   return {
     categories,
     totalBytes: input.totalBytes,
+    ...(backupForecast ? { backupForecast } : {}),
     incomplete: input.incomplete,
     skipped: input.skipped,
     ...(inspectedAt ? { inspectedAt } : {})

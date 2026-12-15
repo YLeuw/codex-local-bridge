@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { diagnosticBudgets } from './protected-logging.mjs';
+import { isBackupFile } from './state-backup.mjs';
 
 export const runtimeBudgets = Object.freeze({
   uploads: 512 * 1024 ** 2,
@@ -45,6 +46,8 @@ export async function runtimeStorageUsage(
       { bytes: 0, files: 0, budgetBytes, overBudget: false }
     ])
   );
+  let sourceBytes = 0,
+    backupVolume;
   let entries = 0,
     incomplete = false,
     skipped = 0;
@@ -83,6 +86,7 @@ export async function runtimeStorageUsage(
           continue;
         }
         if (stat.isDirectory()) {
+          if (rel === 'backups') backupVolume = file;
           if (depth >= maxDepth) {
             incomplete = true;
             continue;
@@ -98,6 +102,7 @@ export async function runtimeStorageUsage(
           skipped++;
           continue;
         }
+        if (isBackupFile(rel)) sourceBytes += stat.size;
         const group = rel.startsWith('uploads/')
           ? 'uploads'
           : rel.startsWith('backups/')
@@ -118,10 +123,26 @@ export async function runtimeStorageUsage(
     }
   }
   await walk(root);
+  const backupForecast = { sourceBytes: null, space: 'unknown' };
+  if (!incomplete && !skipped && Number.isSafeInteger(sourceBytes) && sourceBytes > 0) {
+    backupForecast.sourceBytes = sourceBytes;
+    try {
+      const { bavail, bsize } = await fs.statfs(backupVolume ?? root, { bigint: true });
+      if (bsize > 0n && bavail >= 0n) {
+        const free = bavail * bsize,
+          estimate = BigInt(sourceBytes);
+        backupForecast.space =
+          free < estimate ? 'insufficient' : free < 2n * estimate ? 'low' : 'room';
+      }
+    } catch {
+      // Some network volumes report file sizes but no space information.
+    }
+  }
   for (const category of Object.values(categories))
     category.overBudget = category.bytes > category.budgetBytes;
   return {
     categories,
+    backupForecast,
     totalBytes: Object.values(categories).reduce((sum, value) => sum + value.bytes, 0),
     incomplete,
     skipped,

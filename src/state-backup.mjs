@@ -45,6 +45,7 @@ const allowed = (name) =>
   protectedWorkRecord(name) ||
   /^uploads\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(name) ||
   /^drafts\/[a-f0-9]{64}\.cbe$/.test(name);
+export { allowed as isBackupFile };
 async function digest(file) {
   const hash = crypto.createHash('sha256');
   for await (const chunk of createReadStream(file)) hash.update(chunk);
@@ -609,12 +610,31 @@ export async function restoreStateBackup(
   });
   if (manifest.protection) cipher ||= loadStorageCipher(backup);
   destination = path.resolve(destination);
-  const relative = path.relative(await fs.realpath(backup), destination);
-  if (
-    !relative ||
-    (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative))
-  )
-    throw Error('Restore destination cannot be inside the backup.');
+  // Resolve the existing parent once so a junction cannot turn a new
+  // restore directory into an extra entry inside either signed source.
+  const parent = await fs.realpath(path.dirname(destination));
+  destination = path.join(parent, path.basename(destination));
+  for (const source of [backup, checkpointBackup]) {
+    if (source === undefined) continue;
+    const relative = path.relative(await fs.realpath(source), destination);
+    if (
+      !relative ||
+      (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative))
+    )
+      throw Error('Restore destination cannot be inside the backup or its retained checkpoint.');
+  }
+  // These files are copied verbatim. Exclude the rewritten configuration.
+  // A preflight cannot reserve space or predict concurrent writers.
+  const required = manifest.files.reduce(
+    (sum, file) => (file.name === 'config.json' ? sum : sum + BigInt(file.bytes)),
+    0n
+  );
+  const { bavail, bsize } = await fs.statfs(parent, { bigint: true });
+  if (bsize > 0n && bavail >= 0n && bavail * bsize < required)
+    throw Object.assign(
+      Error('Not enough free space to restore the saved files. Choose a larger destination.'),
+      { code: 'ENOSPC' }
+    );
   await fs.mkdir(destination, { mode: 0o700 });
   await exclusiveWrite(
     path.join(destination, 'restore-review.json'),

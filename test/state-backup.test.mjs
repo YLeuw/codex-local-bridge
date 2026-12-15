@@ -20,6 +20,67 @@ async function fixture(t){
   return{root,runtime,journal,storage,photo};
 }
 
+test('restore never writes into a retained checkpoint through a direct or aliased parent', async (t) => {
+  const f = await fixture(t);
+  const snapshot = async () =>
+    path.join(
+      f.runtime,
+      'backups',
+      (await createStateBackup(f.runtime, { version: 'fixture' })).backupId
+    );
+  const checkpointBackup = await snapshot(),
+    candidate = await snapshot(),
+    key = f.storage.publicKey;
+  for (const directory of [checkpointBackup, candidate]) {
+    const alias = path.join(f.root, 'alias-' + path.basename(directory));
+    fs.symlinkSync(directory, alias, process.platform === 'win32' ? 'junction' : 'dir');
+    for (const parent of [directory, alias]) {
+      const target = path.join(parent, 'nested');
+      await assert.rejects(
+        restoreStateBackup(candidate, target, key, { checkpointBackup }),
+        /inside/i
+      );
+      assert.equal(fs.existsSync(target), false);
+    }
+    await verifyStateBackup(directory, key);
+  }
+});
+
+test('insufficient destination space refuses a restore before writing any state', async (t) => {
+  const f = await fixture(t);
+  const saved = await createStateBackup(f.runtime, { version: 'fixture' });
+  const backup = path.join(f.runtime, 'backups', saved.backupId),
+    target = path.join(f.root, 'too-small');
+  t.mock.method(fs.promises, 'statfs', async () => ({ bsize: 4096n, bavail: 0n }));
+  await assert.rejects(restoreStateBackup(backup, target, f.storage.publicKey), { code: 'ENOSPC' });
+  assert.equal(fs.existsSync(target), false);
+  await verifyStateBackup(backup, f.storage.publicKey);
+});
+
+test('disk exhaustion after admission leaves a guarded partial restore and a reusable signed backup', async (t) => {
+  const f = await fixture(t);
+  const saved = await createStateBackup(f.runtime, { version: 'fixture' });
+  const backup = path.join(f.runtime, 'backups', saved.backupId),
+    target = path.join(f.root, 'partial');
+  const open = fs.promises.open;
+  const receiptPath = path.join(fs.realpathSync.native(f.root), 'partial', 'receipts.jsonl');
+  const injected = t.mock.method(fs.promises, 'open', async (file, ...args) => {
+    if (file === receiptPath) throw Object.assign(Error('no space'), { code: 'ENOSPC' });
+    return open(file, ...args);
+  });
+  await assert.rejects(restoreStateBackup(backup, target, f.storage.publicKey), { code: 'ENOSPC' });
+  injected.mock.restore();
+  assert.equal(fs.existsSync(path.join(target, 'restore-review.json')), true);
+  assert.equal(fs.existsSync(path.join(target, 'config.json')), false);
+  const another = path.join(f.root, 'fresh');
+  const result = await restoreStateBackup(backup, another, f.storage.publicKey);
+  assert.equal(result.reviewRequired, true);
+  assert.deepEqual(
+    [...new Journal(path.join(another, 'receipts.jsonl')).entries],
+    [...f.journal.entries]
+  );
+});
+
 test('maintenance CLI enforces checkpoint history on verify and restore, including later schedules', async (t) => {
   const f = await fixture(t),
     keyFile = path.join(f.root, 'trusted.pem');
