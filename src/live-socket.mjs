@@ -25,6 +25,7 @@ export function installLiveSocket(server,{validate,authorized,clients,threadStre
   });
   sockets.on('connection',(ws,req) => {
     let unsubscribe, pending = 0, alive = true;
+    let disconnect;
     const channel=ws.protocol===encryptedProtocol?new SecureChannel('server'):null;
     let handshaking=false,decoding=0;
     const budget=new RequestBudget();
@@ -32,13 +33,13 @@ export function installLiveSocket(server,{validate,authorized,clients,threadStre
     handshakeDeadline.unref();
     const send = frame => {
       if (ws.readyState !== WebSocket.OPEN) return;
-      if (ws.bufferedAmount > 4*1024*1024) { ws.terminate(); return; }
+      if (ws.bufferedAmount > 4*1024*1024) { disconnect='pressure'; ws.terminate(); return; }
       if(channel){
         if(channel.ready)channel.seal(frame).then(data=>{
           if(ws.readyState!==WebSocket.OPEN)return;
           // Encryption is asynchronous: earlier writes can fill the socket
           // after admission. Allow one large frame, then force resynchronization.
-          if(ws.bufferedAmount>4*1024*1024){ws.close(1013,'Live stream pressure');return;}
+          if(ws.bufferedAmount>4*1024*1024){disconnect='pressure';ws.close(1013,'Live stream pressure');return;}
           ws.send(data);
         }).catch(()=>ws.close(1008,'Channel error'));
       } else ws.send(ws.protocol === protocol ? encodeFrame(frame) : JSON.stringify(frame));
@@ -81,15 +82,22 @@ export function installLiveSocket(server,{validate,authorized,clients,threadStre
     }};
 
     clients.add(client);
-    ws.on('error',() => ws.terminate());
+    ws.on('error',() => { disconnect ??= 'transport'; ws.terminate(); });
     const heartbeat = setTimeout(function pingWhenIdle() {
-      if (!alive || !authorized(req)) return ws.terminate();
+      if (!alive || !authorized(req)) {
+        disconnect ??= alive ? 'policy' : 'heartbeat';
+        return ws.terminate();
+      }
       alive = false; ws.ping(); heartbeat.refresh();
     },30000);
     heartbeat.unref();
     const received = () => { alive = true; heartbeat.refresh(); };
     ws.on('pong',received);
-    ws.on('close',() => { clearTimeout(handshakeDeadline); clearTimeout(heartbeat); unsubscribe?.(); clients.delete(client); });
+    ws.on('close',code => {
+      clearTimeout(handshakeDeadline); clearTimeout(heartbeat); unsubscribe?.(); clients.delete(client);
+      // Peer-supplied close reasons must never become metric labels.
+      threadStreams.metrics?.closed(disconnect ?? (code===1000 || code===1001 ? 'normal' : code===1006 ? 'transport' : 'other'));
+    });
     ws.on('message',async (raw,binary) => {
       received();
       if(!budget.take())return ws.close(1008,'Request rate exceeded');

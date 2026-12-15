@@ -291,6 +291,7 @@ async function dispatchAction(req, method, url, getBody) {
   }
   if (url.pathname === '/api/storage' && method === 'GET') return runtimeStorageUsage(RUNTIME);
   if (url.pathname === '/api/health' && method === 'GET') return doctorSnapshot();
+  if (url.pathname === '/api/metrics' && method === 'GET') return threadStreams.metrics.snapshot(journal.entries);
   const stopRoute=/^\/api\/threads\/([a-zA-Z0-9_-]+)\/(stop|stop-attempts)$/.exec(url.pathname);
   if(stopRoute){
     const threadId=stopRoute[1];

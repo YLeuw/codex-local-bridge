@@ -17,6 +17,7 @@ test(
   async (t) => {
     const server = http.createServer(),
       clients = new Set();
+    const disconnects = [];
     let dispatches = 0,
       serverSocket,
       release;
@@ -26,7 +27,7 @@ test(
       },
       authorized: (req) => req.headers.authorization === 'Bearer synthetic-pressure-only',
       clients,
-      threadStreams: {},
+      threadStreams: { metrics: { closed: (reason) => disconnects.push(reason) } },
       streamId: 'pressure-fixture',
       dispatch: async () => {
         dispatches++;
@@ -99,6 +100,7 @@ test(
       return ciphertext;
     });
     const client = [...clients][0];
+    const serverClosed = once(serverSocket, 'close');
     for (let index = 0; index < 4; index++) {
       client.send({ method: 'fixture/status', params: { index, text: 'x'.repeat(2 * MiB) } });
     }
@@ -115,6 +117,8 @@ test(
         'A stalled writer retains at most its 4 MiB threshold plus one fixture record after crypto'
       );
       await closed;
+      await serverClosed;
+      assert.deepEqual(disconnects, ['pressure']);
       assert.equal(
         dispatches,
         0,

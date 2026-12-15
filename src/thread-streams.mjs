@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { watch as watchFile } from 'node:fs';
 import path from 'node:path';
 import { checkId } from './validation.mjs';
+import { LiveMetrics } from './live-metrics.mjs';
 
 const MAX_TAIL = 512 * 1024;
 
@@ -52,13 +53,14 @@ export class RolloutActivity {
 // A shared backend already pushes deltas. A separately owned chat needs
 // filesystem notifications to learn when its saved transcript changes.
 export class ThreadStreams {
-  constructor({read, readSaved, readQueue, revision, interval = 35, reconcileMs = 12000, retryOnError=true, watchDirectory=false, includeActivity=true}) {
+  constructor({read, readSaved, readQueue, revision, interval = 35, reconcileMs = 12000, retryOnError=true, watchDirectory=false, includeActivity=true, clock}) {
     this.read = read; this.readSaved = readSaved; this.readQueue = readQueue;
     this.revision = revision;
     this.debounceMs = interval;
     this.retryMs = reconcileMs;
     Object.assign(this,{retryOnError,watchDirectory,includeActivity});
     this.watches = new Map();
+    this.metrics = new LiveMetrics(this.watches,clock);
   }
   subscribe(id, send) {
     checkId(id);
@@ -67,6 +69,7 @@ export class ThreadStreams {
       if (this.watches.size >= 50) throw new Error('Too many open chat streams.');
       watch = {id, listeners:new Set(), initial:true, activity:new RolloutActivity()};
       this.watches.set(id, watch);
+      this.metrics.start(watch);
     }
     watch.listeners.add(send);
     if (watch.latest) { send(watch.latest); this.invalidate(id,0); }
@@ -79,8 +82,8 @@ export class ThreadStreams {
   invalidate(id, delay = this.debounceMs) {
     const watch = this.watches.get(id);
     if (!watch) return;
-    if (watch.busy) { watch.dirty = true; return; }
-    if (watch.timer && watch.delay <= delay) return;
+    if (watch.busy) { if(watch.dirty)this.metrics.coalesced++; watch.dirty = true; return; }
+    if (watch.timer && watch.delay <= delay) { this.metrics.coalesced++; return; }
     clearTimeout(watch.timer);
     watch.delay = delay;
     watch.timer = setTimeout(() => { watch.timer = null; this.tick(watch); },delay);
@@ -90,6 +93,7 @@ export class ThreadStreams {
     const w = this.watches.get(id);
     if (!w) return;
     if (!this.readQueue) { this.invalidate(id,0); return; }
+    if(w.queueDirty)this.metrics.coalesced++;
     w.queueDirty = true;
     if (w.queueReading) return;
     w.queueReading = true;
@@ -103,6 +107,7 @@ export class ThreadStreams {
         if (w.queueDirty || !w.listeners.size) continue;
         const revision = this.revision();
         w.queueUpdate = {queue,revision};
+        this.metrics.queue(w,queue);
         if (w.latest) Object.assign(w.latest.params.detail,{queue,queueRevision:revision});
         for (const send of w.listeners) send({method:'bridge/queueSnapshot',revision,params:{threadId:w.id,queue}});
       }
@@ -111,6 +116,7 @@ export class ThreadStreams {
   reset() {
     for (const w of this.watches.values()) {
       w.initial = true;
+      this.metrics.start(w);
       this.invalidate(w.id,0);
     }
   }
@@ -155,6 +161,8 @@ export class ThreadStreams {
         detail.queue = w.queueUpdate.queue;
         detail.queueRevision = w.queueUpdate.revision;
       } else detail.queueRevision = revision;
+      this.metrics.queue(w,detail.queue);
+      this.metrics.ready(w);
       const event = {method:'bridge/threadSnapshot', revision:detail.revision ?? revision, params:{threadId:w.id,detail}};
       // Retain a complete current head for new subscribers. Existing viewers
       // receive all changes since their last read, even across a large flush.
@@ -169,6 +177,8 @@ export class ThreadStreams {
       for (const send of w.listeners) send(event);
     } catch {
       w.initial = true; retry = true;
+      this.metrics.start(w);
+      this.metrics.queue(w,null);
       for (const send of w.listeners) send({method:'bridge/streamError',params:{threadId:w.id,error:'Chat updates are reconnecting.'}});
     } finally {
       w.busy = false;

@@ -2,6 +2,18 @@
 
 Use this guide to diagnose a local installation, update it safely, manage its data, or remove phone access.
 
+## Live connection diagnostics
+
+While signed in, open `/api/metrics` on your private Bridge address. This read-only report contains aggregate counts. It does not expose messages, thread IDs, device names or raw error text. No external monitoring service is involved.
+
+- **Queue** counts visible rows once per open parent chat, even with multiple viewers. Check `unavailable` and `partial` before treating zero as an empty queue. Pages beyond the visible queue are excluded. `oldestObservedMs` measures continuous observation of the oldest visible entry since this watch started. It can underestimate actual waiting time. The server tracks at most 256 row identities per watch for age. Missing ages are null.
+- **Receipts** counts retained pending and uncertain actions across the installation. These can include actions from before a restart. Counts refresh on demand at most once every five seconds. Check original chats before retrying.
+- **Disconnects** groups WebSocket closures by observed condition. Transport loss alone cannot distinguish sleep, network loss and a closed browser. **Coalesced** counts redundant refresh requests absorbed while a refresh was pending.
+- **Catch-up** measures time from starting or resetting a parent chat watch to its first successful server snapshot, including retries. It excludes phone rendering and time offline before a new watch starts. The six counts cover up to 25 ms, over 25 through 100 ms, over 100 through 250 ms, over 250 through 1,000 ms, over 1,000 through 5,000 ms and over 5,000 ms.
+
+Connection and timing counters reset on server restart. Compare differences between two reports over similar workloads. Divide each bucket's change by the total new samples before comparing periods. A single fast response says little about how often updates stall.
+
+
 ## Connection pressure during heavy output
 
 An overloaded phone connection can close and reconnect to refresh its view. Closing that connection does not stop local Codex work. An uncertain control is not automatically repeated; reconcile its original receipt before deciding whether to send another action.

@@ -33,6 +33,9 @@ export class ChildStreams {
   get watches() {
     return this.parents.watches;
   }
+  get metrics() {
+    return this.parents.metrics;
+  }
   subscribe(id, send) {
     let parent = this.bindings.get(id);
     if (!parent) {

@@ -156,6 +156,17 @@ test(
       });
     const status = () => localDeviceRead(runtime, '/api/status');
     await until(status, (value) => value.backendReady === true);
+    await t.test('live diagnostics require sign-in and return aggregate counts only', async () => {
+      const denied = await fetch(base + '/api/metrics', { headers: { Origin: base } });
+      assert.equal(denied.status, 401);
+      const metrics = await localDeviceRead(runtime, '/api/metrics');
+      assert.deepEqual(Object.keys(metrics).sort(), [
+        'catchUpMs', 'coalesced', 'disconnects', 'queue', 'receipts'
+      ]);
+      assert.equal(metrics.queue.observed, 0);
+      assert.equal(metrics.receipts.uncertain, 0);
+      assert.ok(!JSON.stringify(metrics).includes(token));
+    });
     const file = path.join(runtime, 'composer-intents.cbe');
     const delivery = {
       requestId: crypto.randomUUID(),
