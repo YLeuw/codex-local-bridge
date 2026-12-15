@@ -230,7 +230,10 @@ try {
           console.log('PASS ' + scenario);
           continue;
         }
-        if (scenario === 'reopened') await field('new-chat').click();
+        if (scenario === 'reopened') {
+          await field('new-dialog').waitFor({ state: 'hidden' });
+          await field('new-chat').click({ timeout: 15000 });
+        }
         if (['reopened', 'edited'].includes(scenario)) {
           await field('first-message').fill('Newer instruction');
           await field('title').fill('Newer title');
