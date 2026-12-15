@@ -17,6 +17,7 @@ try {
         '--destination',
         '--recovery-key',
         '--schedule-checkpoint',
+        '--checkpoint-backup',
         '--device-checkpoint'
       ].includes(args[i]) ||
       !args[i + 1] ||
@@ -57,6 +58,7 @@ try {
     };
     const scheduleCheckpoint = await readCheckpoint(options['--schedule-checkpoint']);
     const deviceCheckpoint = await readCheckpoint(options['--device-checkpoint']);
+    const checkpointBackup = options['--checkpoint-backup'];
     const cipher = options['--recovery-key']
       ? recoverStorageCipher(await fs.readFile(options['--recovery-key']), await readPassphrase())
       : undefined;
@@ -64,7 +66,8 @@ try {
       const manifest = await verifyStateBackup(options['--backup'], key, {
         cipher,
         scheduleCheckpoint,
-        deviceCheckpoint
+        deviceCheckpoint,
+        checkpointBackup
       });
       console.log(
         JSON.stringify({
@@ -77,14 +80,15 @@ try {
       const result = await restoreStateBackup(options['--backup'], options['--destination'], key, {
         cipher,
         scheduleCheckpoint,
-        deviceCheckpoint
+        deviceCheckpoint,
+        checkpointBackup
       });
       if (cipher) installRecoveredKey(options['--destination'], cipher);
       console.log(JSON.stringify(result));
     }
   } else
     throw Error(
-      'Usage: state-maintenance.mjs backup|compact --runtime <directory>, or verify|restore --backup <directory> --trusted-key <public-key.pem> [--destination <new-runtime-directory>] [--schedule-checkpoint <audit.json>] [--device-checkpoint <audit.json>].'
+      'Usage: state-maintenance.mjs backup|compact --runtime <directory>, or verify|restore --backup <directory> --trusted-key <public-key.pem> [--destination <new-runtime-directory>] [--checkpoint-backup <directory>] [--schedule-checkpoint <audit.json>] [--device-checkpoint <audit.json>].'
     );
 } catch (error) {
   console.error(error.message);

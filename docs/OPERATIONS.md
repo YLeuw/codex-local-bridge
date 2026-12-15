@@ -241,6 +241,19 @@ node scripts/state-maintenance.mjs verify --backup <backup-directory> --trusted-
 
 Each supplied audit must verify under the trusted key and its signed head must appear in the backup's history. A newer revocation, divergent history or missing device history stops restoration before creating the destination. If a checkpoint is omitted, the command cannot detect changes made after that backup for that history. These checks cover one signing key. Keep the restore guard in place and reconcile browser revocations and delivery receipts before activation.
 
+### Check delivery history against a retained backup
+
+Save a full signed backup separately after important deliveries or revocations. To check a candidate against that known history, pass `--checkpoint-backup` to both commands. Use the same trusted public key for both backups. Keep both directories unchanged during verification and restoration.
+
+```powershell
+node scripts/state-maintenance.mjs verify --backup <candidate> --trusted-key <trusted-public-key.pem> --checkpoint-backup <retained-backup>
+node scripts/state-maintenance.mjs restore --backup <candidate> --trusted-key <trusted-public-key.pem> --checkpoint-backup <retained-backup> --destination <new-directory>
+```
+
+The candidate must retain the checkpoint's schedule and device history and the ordered delivery identities. Compaction can change file bytes. A pending request can acquire its matching outcome, and a confirmed refusal before dispatch can be retried with its original reconciliation record. Changed completed or uncertain outcomes require separate investigation. A conflict stops restoration before creating the destination.
+
+The checkpoint only covers what it recorded. Keep the restore guard in place while checking later activity. This optional comparison runs during verify and restore. Ordinary startup cannot detect replacement with an older valid history on its own.
+
 ## Removing phone access or uninstalling
 
 For the packaged application, open **Codex Phone Control** on the PC. **Disable phone access** revokes browser access while native work continues. **Pair again with new access** replaces the old browser link. **Stop Bridge and recovery** preserves Stop until a deliberate Start. Use the **Remove** screen to uninstall, retaining private data by default. See [the versioned lifecycle](INSTALLATION-LIFECYCLE.md) for update and removal limits.
