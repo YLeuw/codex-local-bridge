@@ -20,7 +20,7 @@ export class QueueLifecycle extends EventEmitter {
     this.acceptedQueueThreads = new Set();
     /** @type {Map<string,Promise<unknown>>} */
     this.queueOperations = new Map();
-    /** @type {Map<string,{timer:ReturnType<typeof setTimeout>,queuedId:string,ownerEpoch?:string|number}>} */
+    /** @type {Map<string,{timer:ReturnType<typeof setTimeout>,queuedId:string,ownerEpoch?:string|number,isCurrent:()=>boolean}>} */
     this.queueTimers = new Map();
     this.queueIdleMs = ports.queueIdleMs;
     /** @type {Set<string>} */
@@ -173,21 +173,29 @@ export class QueueLifecycle extends EventEmitter {
         return;
       }
       const deadline = this.queueTimers.get(id);
-      if (deadline?.queuedId === data[0].id && deadline.ownerEpoch === ownerEpoch) return;
+      // Fresh idle and head reads authorize this intent. Appending behind the
+      // same head must not restart its grace period on every arrival.
+      if (deadline?.queuedId === data[0].id && deadline.ownerEpoch === ownerEpoch) {
+        deadline.isCurrent = current;
+        return;
+      }
       this.cancelQueueDeadline(id);
       // The native consumer gets a full idle minute before the Bridge helps.
       // Atomically start the existing submission so two clients cannot duplicate it.
       const queuedId = data[0].id;
       const timer = setTimeout(() => {
-        if (this.queueTimers.get(id)?.timer !== timer) return;
-        this.queueTimers.delete(id);
-        if (!current()) return;
         this.withQueue(id, async () => {
-          if (!current()) return;
+          // An append may still be verifying this head when the timer fires.
+          // Consume its deadline only after those earlier reads have settled.
+          const pending = this.queueTimers.get(id);
+          if (pending?.timer !== timer) return;
+          const stillCurrent = pending.isCurrent;
+          this.queueTimers.delete(id);
+          if (!stillCurrent()) return;
           const active = await this.activeTurn(id);
-          if (!current() || active) return;
+          if (!stillCurrent() || active) return;
           const page = await this.rpc.request('thread/queue/list', { threadId: id, limit: 1 });
-          if (!current() || page.data[0]?.id !== queuedId) return;
+          if (!stillCurrent() || page.data[0]?.id !== queuedId) return;
           await this.rpc.request('thread/queue/start', {
             threadId: id,
             queuedSubmissionId: queuedId
@@ -200,7 +208,7 @@ export class QueueLifecycle extends EventEmitter {
         );
       }, this.queueIdleMs);
       timer.unref?.();
-      this.queueTimers.set(id, { timer, queuedId, ownerEpoch });
+      this.queueTimers.set(id, { timer, queuedId, ownerEpoch, isCurrent: current });
     }).catch(() => {});
   }
 
