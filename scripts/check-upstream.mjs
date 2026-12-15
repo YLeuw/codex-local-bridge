@@ -141,6 +141,29 @@ async function transport(executable, args, home) {
   }
 }
 
+export function targetVersions(targets) {
+  const rows = targets?.codex;
+  if (targets?.format !== 1 || !Array.isArray(rows) || !rows.length || rows.length > 4)
+    throw Error('Expected one to four upstream targets.');
+  const versions = new Set();
+  for (const row of rows) {
+    if (
+      typeof row?.version !== 'string' ||
+      row.version.length > 80 ||
+      !/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)?$/.test(row.version) ||
+      !/^sha512-[A-Za-z0-9+/]{86}==$/.test(row.npmIntegrity) ||
+      versions.has(row.version)
+    )
+      throw Error('Invalid, duplicate or unpinned upstream target.');
+    versions.add(row.version);
+  }
+  return [...versions];
+}
+
+async function loadTargets() {
+  return JSON.parse(await fs.readFile(path.join(root, 'docs/compatibility-targets.json'), 'utf8'));
+}
+
 export async function checkUpstream(codex, { lock, output } = {}) {
   codex = await fs.realpath(codex);
   const executable = codex.endsWith('.js') ? process.execPath : codex,
@@ -152,9 +175,8 @@ export async function checkUpstream(codex, { lock, output } = {}) {
   })
     .trim()
     .replace(/^codex-cli /, '');
-  const targets = JSON.parse(
-    await fs.readFile(path.join(root, 'docs/compatibility-targets.json'), 'utf8')
-  );
+  const targets = await loadTargets();
+  targetVersions(targets);
   const target = targets.codex.find((row) => row.version === version);
   if (!target) throw Error('Codex version is not a declared compatibility target.');
   if (lock) {
@@ -212,22 +234,30 @@ if (isMain(import.meta.url)) {
   try {
     const args = process.argv.slice(2),
       options = {};
-    for (let i = 0; i < args.length; i += 2) {
-      if (!['--codex', '--lock', '--output'].includes(args[i]) || !args[i + 1] || options[args[i]])
-        throw Error(
-          'Use --codex <executable-or-wrapper.js> [--lock <npm-lock>] [--output <report.json>].'
-        );
-      options[args[i]] = args[i + 1];
+    if (args.length === 1 && args[0] === '--targets') {
+      console.log(targetVersions(await loadTargets()).join('\n'));
+    } else {
+      for (let i = 0; i < args.length; i += 2) {
+        if (
+          !['--codex', '--lock', '--output'].includes(args[i]) ||
+          !args[i + 1] ||
+          options[args[i]]
+        )
+          throw Error(
+            'Use --codex <executable-or-wrapper.js> [--lock <npm-lock>] [--output <report.json>].'
+          );
+        options[args[i]] = args[i + 1];
+      }
+      if (!options['--codex']) throw Error('An explicit upstream executable is required.');
+      console.log(
+        JSON.stringify(
+          await checkUpstream(options['--codex'], {
+            lock: options['--lock'],
+            output: options['--output']
+          })
+        )
+      );
     }
-    if (!options['--codex']) throw Error('An explicit upstream executable is required.');
-    console.log(
-      JSON.stringify(
-        await checkUpstream(options['--codex'], {
-          lock: options['--lock'],
-          output: options['--output']
-        })
-      )
-    );
   } catch (error) {
     console.error(error.message);
     process.exitCode = 1;
