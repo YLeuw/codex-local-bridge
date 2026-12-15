@@ -115,7 +115,7 @@ for (const mode of ['start', 'steer', 'queue']) {
     f.fallback.request = async (method, params) => {
       if (method === 'account/read') {
         assert.deepEqual(params, {refreshToken:false});
-        return {account:{type:'chatgpt'}, userId, workspaceRouting:{chatgptAccountId:'shared'}};
+        return {requiresOpenaiAuth:true,account:{type:'chatgpt'}, userId, workspaceRouting:{chatgptAccountId:'shared'}};
       }
       writes.push(method);
       return {turn:{id:'turn',status:'started'},turnId:'turn',queuedSubmission:{id:'row'}};
@@ -139,7 +139,7 @@ test('a same-account refresh during the active turn read preserves one send, a w
   f.fallback.request = async (method, params) => {
     if (method === 'account/read') {
       reads++;
-      return {account:{type:'chatgpt',planType:String(reads)}, userId:'user',workspaceRouting:{chatgptAccountId:workspace}};
+      return {requiresOpenaiAuth:true,account:{type:'chatgpt',planType:String(reads)}, userId:'user',workspaceRouting:{chatgptAccountId:workspace}};
     }
     writes.push(method);
     return {turn:{id:'turn',status:'started'}};
@@ -160,7 +160,7 @@ test('a same-account refresh during the active turn read preserves one send, a w
 
 test('owner handoff after an idle read cannot start a turn on a replacement editor', {timeout:3000}, async t => {
   const f = await fixture(t);
-  f.fallback.request = async () => ({account:{type:'chatgpt'},userId:'owner',workspaceRouting:{chatgptAccountId:'workspace'}});
+  f.fallback.request = async () => ({requiresOpenaiAuth:true,account:{type:'chatgpt'},userId:'owner',workspaceRouting:{chatgptAccountId:'workspace'}});
   f.service.attach = async () => {};
   const deliveries = [];
   f.service.activeTurn = async () => {
@@ -191,7 +191,7 @@ test('editor and fallback account updates invalidate only their own send authori
         assert.deepEqual(frame.params,{refreshToken:false});
       } else writes.push([name,frame.method]);
       const result = account
-        ? {account:{type:'chatgpt'},userId:'shared-user',workspaceRouting:{chatgptAccountId:name === 'a' ? workspace : 'unchanged'}}
+        ? {requiresOpenaiAuth:true,account:{type:'chatgpt'},userId:'shared-user',workspaceRouting:{chatgptAccountId:name === 'a' ? workspace : 'unchanged'}}
         : {turn:{id:'started',status:'started'}};
       socket.send(JSON.stringify({type:'reply',id:frame.id,result}));
     });
@@ -216,7 +216,7 @@ test('editor and fallback account updates invalidate only their own send authori
 test('a late identity read during a second account change cannot authorize an old send', async t => {
   const f = await fixture(t);
   const secondRead = Promise.withResolvers(), complete = Promise.withResolvers();
-  const stable = {account:{type:'chatgpt'},userId:'same',workspaceRouting:{chatgptAccountId:'same'}};
+  const stable = {requiresOpenaiAuth:true,account:{type:'chatgpt'},userId:'same',workspaceRouting:{chatgptAccountId:'same'}};
   let reads = 0;
   const writes = [];
   f.fallback.request = async method => {
@@ -263,4 +263,18 @@ test('signed-out and unavailable account checks never send, expose upstream text
   };
   await assert.rejects(send(), {code:'account_changed'});
   assert.deepEqual(writes,['turn/start']);
+});
+
+test('a malformed account reply is not evidence that a provider permits anonymous sends', async t => {
+  const f = await fixture(t);
+  const writes = [];
+  f.fallback.request = async method => {
+    if (method === 'account/read') return {};
+    writes.push(method);
+    return {turn:{id:'turn',status:'started'}};
+  };
+  f.service.attach = async () => {};
+  f.service.activeTurn = async () => null;
+  await assert.rejects(f.service.send('target',{text:'fixture',mode:'start'}), {code:'account_unavailable'});
+  assert.deepEqual(writes,[]);
 });

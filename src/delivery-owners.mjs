@@ -5,6 +5,15 @@ import { HttpError } from './journal.mjs';
 // email, subscription plan and authentication mode cannot prove continuity.
 function identity(value) {
   const account = value?.account;
+  if (
+    typeof value?.requiresOpenaiAuth !== 'boolean' ||
+    (account != null && (typeof account.type !== 'string' || !account.type.trim()))
+  )
+    throw new HttpError(
+      503,
+      'Codex returned an incomplete account response. Check the connection before trying again.',
+      'account_unavailable'
+    );
   if (value?.requiresOpenaiAuth === true && !account)
     throw new HttpError(409, 'Sign in to Codex before sending.', 'account_signed_out');
   const workspace = value?.workspaceRouting?.chatgptAccountId;
@@ -24,7 +33,7 @@ function identity(value) {
 function changed() {
   return new HttpError(
     409,
-    'The Codex account or workspace changed. Check the original chat before sending again.',
+    'Codex could not confirm the same account and workspace. Check the original chat before sending again.',
     'account_changed'
   );
 }
