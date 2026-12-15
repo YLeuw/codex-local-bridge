@@ -49,6 +49,13 @@ export class FormAttempts {
         }
         return result;
       })
+      .catch(error => {
+        // A revision conflict is a definitive refusal before the job changes.
+        // An unknown delivery can also be a 409 and must keep its identity.
+        if (error?.status === 409 && error.code === 'schedule_revision_conflict' &&
+            this.#attempts.get(key) === attempt) this.#attempts.delete(key);
+        throw error;
+      })
       .finally(() => {
         attempt.pending = null;
       });

@@ -907,7 +907,7 @@ function openSchedule(job = null) {
   if ($('schedules-dialog').open) $('schedules-dialog').close();
   const timeZone = job?.timeZone || (state.status?.timeZoneConfigured ? state.status.timeZone : suggestedScheduleZone(state.status?.timeZone || 'UTC'));
   const now = new Date(Date.now() + (state.clockOffset || 0));
-  scheduleDraft = { threadId, id:job?.id || null, timeZone, composerText:job ? null : $('message').value };
+  scheduleDraft = { threadId, id:job?.id || null, revision:job?.revision, timeZone, composerText:job ? null : $('message').value };
   scheduleSaving=false;
   $('cancel-schedule-dialog').disabled=false;
   $('schedule-heading').textContent = job ? 'Edit scheduled message' : 'Schedule a message';
@@ -963,7 +963,8 @@ $('schedule-form').addEventListener('submit', async e => {
   e.preventDefault(); if (scheduleSaving || !scheduleDraft) return;
   scheduleSaving = true; $('save-schedule').disabled = true; $('cancel-schedule-dialog').disabled = true; $('schedule-error').hidden = true;
   const draft=scheduleDraft, generation=navigation;
-  const fields=()=>({threadId:draft.threadId,text:$('schedule-message').value,mode:$('schedule-mode').value,
+  const fields=()=>({threadId:draft.threadId,...(draft.id?{expectedRevision:draft.revision}:{}),
+    text:$('schedule-message').value,mode:$('schedule-mode').value,
     dueLocal:$('schedule-time').value,timeZone:draft.timeZone,timing:$('schedule-when').value==='now'?'now':'custom'});
   const submitted=fields();
   const current=()=>scheduleDraft===draft&&navigation===generation&&$('schedule-dialog').open&&
@@ -981,7 +982,10 @@ $('schedule-form').addEventListener('submit', async e => {
     if(scheduleDraft!==draft||navigation!==generation)return;
     $('scheduled-panel').open = true;
     notice(draft.id ? 'Scheduled message updated.' : 'Message scheduled on your PC.');
-  } catch (e) { if(current()){ $('schedule-error').textContent = e.message; $('schedule-error').hidden = false; } }
+  } catch (e) {
+    if(current()){ $('schedule-error').textContent = e.message; $('schedule-error').hidden = false; }
+    if(e.code==='schedule_revision_conflict')await refreshSchedules();
+  }
   finally { if(scheduleDraft===draft){ scheduleSaving = false; $('save-schedule').disabled = false; $('cancel-schedule-dialog').disabled = false; } }
 });
 
@@ -1007,10 +1011,14 @@ function renderSchedules(container, jobs, global = false) {
         cancel.disabled = true;
         const generation=navigation;
         try {
-          await formAttempts.submit(`/api/schedules/${job.id}/cancel`,{},{entity:'schedule:'+job.id});
+          await formAttempts.submit(`/api/schedules/${job.id}/cancel`,{expectedRevision:job.revision},{entity:'schedule:'+job.id});
           await refreshSchedules();
           if(navigation===generation)notice('Scheduled message cancelled.');
-        } catch (e) { if(cancel.isConnected&&navigation===generation)notice(e.message,true); cancel.disabled=false; }
+        } catch (e) {
+          if(cancel.isConnected&&navigation===generation)notice(e.message,true);
+          if(e.code==='schedule_revision_conflict')await refreshSchedules();
+          cancel.disabled=false;
+        }
       };
       buttons.append(edit,cancel);
     }
