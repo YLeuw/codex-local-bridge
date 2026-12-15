@@ -7,7 +7,9 @@ export function sessionControls({ api, getDetail, refresh, notice, requestId, ar
     const current = () => generation === getGeneration() && threadId === getDetail()?.thread.id;
     if (!threadId || (action === 'edit' && editor?.threadId !== threadId)) return false;
     try {
-      await formAttempts.submit('/api/threads/' + threadId + '/goal', { action, ...fields });
+      await formAttempts.submit('/api/threads/' + threadId + '/goal', { action, ...fields }, {
+        current, entity: 'goal:' + threadId
+      });
       if (!current()) return false;
       try { await refresh(); }
       catch { if (current()) notice('Goal updated. Refresh the chat to see it.', true); }

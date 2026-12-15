@@ -20,6 +20,7 @@ try {
     'changed-title',
     'uncertain',
     'late-success',
+    'dismissed-retry',
     'late-partial',
     'late-error',
     'reopened',
@@ -109,7 +110,10 @@ try {
                 code: 'delivery_unknown',
                 error: 'Original outcome unknown'
               });
-            if (requests.length === 1 && ['lost-ack', 'reopen-retry', 'changed-title'].includes(scenario))
+            if (
+              requests.length === 1 &&
+              ['lost-ack', 'reopen-retry', 'changed-title'].includes(scenario)
+            )
               return socket.close({ code: 1011, reason: 'Receipt saved before connection loss' });
             if (
               requests.length === 1 &&
@@ -132,7 +136,14 @@ try {
             }
             return reply({ threadId });
           }
-          if (url === '/api/status') return reply({ ...status(), hostname: 'settled' });
+          if (url === '/api/status')
+            return reply({
+              ...status(),
+              hostname: 'settled',
+              ...(scenario === 'dismissed-retry' && requests.length === 1
+                ? { buildId: 'updated-build' }
+                : {})
+            });
           if (url.startsWith('/api/threads?'))
             return reply({
               data: threads.map((t) => (t.id === 'b' ? { ...t, name: 'List ' + connection } : t))
@@ -199,6 +210,23 @@ try {
       } else {
         const settle = await waitForCreate(held.promise);
         if (scenario !== 'edited') await field('cancel-new').click();
+        if (scenario === 'dismissed-retry') {
+          await settle();
+          await field('host-label').filter({ hasText: 'settled' }).waitFor({ state: 'attached' });
+          await field('new-chat').click();
+          assert.equal(await field('first-message').inputValue(), 'Synthetic instruction');
+          await field('create').click();
+          await page.waitForURL('**/?chat=created1');
+          assert.equal(
+            receipts.size,
+            1,
+            'Reopening a dismissed form duplicated its confirmed result'
+          );
+          assert.deepEqual(requests[1], requests[0]);
+          assert.deepEqual(errors, []);
+          console.log('PASS ' + scenario);
+          continue;
+        }
         if (scenario === 'reopened') await field('new-chat').click();
         if (['reopened', 'edited'].includes(scenario)) {
           await field('first-message').fill('Newer instruction');

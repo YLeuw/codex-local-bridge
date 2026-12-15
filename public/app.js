@@ -837,7 +837,7 @@ $('resume-goal').onclick = async () => {
   const thread=state.threadId, generation=viewGeneration;
   const current=()=>thread===state.threadId&&generation===viewGeneration;
   try {
-    await formAttempts.submit(`/api/threads/${thread}/resume-goal`, {});
+    await formAttempts.submit(`/api/threads/${thread}/resume-goal`, {}, {current,entity:'goal:'+thread});
     if(!current())return;
     notice('Goal resumed on your PC.'); await refreshDetail();
   } catch (e) { if(current())notice(e.message, true); }
@@ -878,7 +878,7 @@ $('create-form').addEventListener('submit', async e => {
   const current=()=>createSession===session&&$('new-dialog').open&&generation===navigation&&
     JSON.stringify(fields)===JSON.stringify(createFields());
   try {
-    const result=await formAttempts.submit('/api/threads',fields);
+    const result=await formAttempts.submit('/api/threads',fields,{current});
     if(!current())return;
     $('new-dialog').close(); $('title').value = ''; $('first-message').value = ''; $('new-plan-mode').checked=false;
     $('new-model-select').value=''; $('new-model-select').onchange();
@@ -971,7 +971,7 @@ $('schedule-form').addEventListener('submit', async e => {
   try {
     if($('schedule-when').value!=='now'&&$('schedule-time').value>$('schedule-time').max)throw Error('Schedule messages no more than one month ahead.');
     const endpoint = draft.id ? `/api/schedules/${draft.id}/update` : '/api/schedules';
-    await formAttempts.submit(endpoint,submitted);
+    await formAttempts.submit(endpoint,submitted,{current,entity:draft.id?'schedule:'+draft.id:undefined});
     if(!current())return;
     $('schedule-dialog').close();
     if (!draft.id && draft.threadId === state.threadId && $('message').value === draft.composerText) {
@@ -1005,8 +1005,12 @@ function renderSchedules(container, jobs, global = false) {
       edit.type = cancel.type = 'button'; edit.onclick = () => openSchedule(job);
       cancel.onclick = async () => {
         cancel.disabled = true;
-        try { await api(`/api/schedules/${job.id}/cancel`,{requestId:id()}); await refreshSchedules(); notice('Scheduled message cancelled.'); }
-        catch (e) { notice(e.message,true); cancel.disabled = false; }
+        const generation=navigation;
+        try {
+          await formAttempts.submit(`/api/schedules/${job.id}/cancel`,{},{entity:'schedule:'+job.id});
+          await refreshSchedules();
+          if(navigation===generation)notice('Scheduled message cancelled.');
+        } catch (e) { if(cancel.isConnected&&navigation===generation)notice(e.message,true); cancel.disabled=false; }
       };
       buttons.append(edit,cancel);
     }
@@ -1187,7 +1191,7 @@ function scheduleReconnect(delay = 1200) {
 }
 function maybeUpdate(){
   if (state.phoneAccessDisabled) return;
-  if ($('queue-edit').open || pendingQueueActions.size || composerAttempts.size) return;
+  if ($('queue-edit').open || pendingQueueActions.size || composerAttempts.size || formAttempts.size) return;
   if(updating||!loadedBuild||loadedBuild.includes('__')||!state.status?.buildId||state.status.buildId===loadedBuild)return;
   pendingBuild=true;
   const answers=[...$('approvals').querySelectorAll('input,textarea')].some(input=>['radio','checkbox'].includes(input.type)?input.checked:Boolean(input.value));
