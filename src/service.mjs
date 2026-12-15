@@ -1197,7 +1197,7 @@ export class BridgeService extends EventEmitter {
   async send(
     id,
     { text = '', mode = 'auto', expectedTurnId, requestId, attachments = [] },
-    { collaborationMode } = {}
+    { collaborationMode, expectedOwner } = {}
   ) {
     checkId(id);
     const queueIntentVersion = this.queueIntentVersions.get(id) || 0;
@@ -1205,8 +1205,14 @@ export class BridgeService extends EventEmitter {
     if (text.trim() || !Array.isArray(attachments) || !attachments.length) checkText(text);
     if (!['auto', 'steer', 'start', 'queue'].includes(mode))
       throw new HttpError(400, 'Invalid delivery mode.');
+    if (expectedOwner !== undefined && !this.rpc.beginDelivery)
+      throw new HttpError(
+        503,
+        'Cannot verify the scheduled account on this connection.',
+        'account_unavailable'
+      );
     const dispatch = this.rpc.beginDelivery
-      ? await this.rpc.beginDelivery(id)
+      ? await this.rpc.beginDelivery(id, { expectedOwner })
       : (operation) => operation();
     const input = await messageInput(text, attachments);
     if (mode === 'queue') {

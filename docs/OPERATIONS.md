@@ -89,6 +89,10 @@ These controls require updated web-server code to be loaded on the next normal l
 
 ## Scheduled work while the PC is off
 
+New schedules require Codex to confirm both the ChatGPT user and the workspace. If either identifier is unavailable, try signing in again or send directly. Editing the time or text keeps the original account binding. Windows may open the editor to prepare a due job. Before sending, the Bridge reads the account again, even after a restart. A mismatch prevents delivery and leaves the failed entry visible for review. Check the original chat before rescheduling.
+
+Schedules saved before this check was introduced have no recorded account binding. Review them before switching accounts. To bind a pending legacy entry, cancel it and create a new schedule under the intended account.
+
 The scheduler offers **Now**, **Usage Reset**, and a custom date and time. The reset shortcut uses the next reported usage-window reset; if multiple limits are exhausted, it waits until all exhausted limits reset. If usage is unavailable, choose a custom time. New and edited schedules are limited to one calendar month ahead in the displayed time zone. Existing saved schedules are retained.
 
 Scheduled Queue messages remain stored if the laptop is off or disconnected. Once Windows is running, you are signed in, and Bridge's background recovery starts, overdue Queue messages catch up in due-time order. Bridge opens Microsoft VS Code and requests the scheduled conversation before submitting the message. An existing native owner is reused, and an editor-start failure leaves the message pending with a visible explanation.

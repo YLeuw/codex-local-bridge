@@ -146,7 +146,7 @@ if(!restoreBlocked)try {
     receipt: id => journal.entries.get(id),
     deliver: (job, requestId) => journal.run(requestId, `send:${job.threadId}`, {
       requestId, text: job.text, mode: job.mode
-    }, () => service.send(job.threadId, { requestId, text: job.text, mode: job.mode }), { surface: 'scheduled_message' })
+    }, () => service.send(job.threadId, { requestId, text: job.text, mode: job.mode }, {expectedOwner:job.ownerDigest}), { surface: 'scheduled_message' })
   });
   scheduler.on('changed', params => publish({ method: 'bridge/schedulesChanged', params }));
   scheduler.on('fault', error => { schedulerError = error.message; scheduler.stop(); console.error('Schedule storage error: ' + error.message); });
@@ -328,9 +328,17 @@ async function dispatchAction(req, method, url, getBody) {
     if (!scheduleMatch) {
       requireBackend();
       checkId(b.threadId);
-      const { thread } = await rpc.request('thread/read', { threadId: b.threadId, includeTurns: false });
       operation = 'schedule:create';
-      action = () => scheduleReceipt(scheduler.create({ ...b, threadTitle: thread.name || thread.preview || 'Local chat' },{kind:'create',requestId:b.requestId,source:clientSurface(req)}));
+      const sourceRpc = rpc;
+      action = async () => {
+        const dispatch = await sourceRpc.beginDelivery(b.threadId, {durable:true});
+        const { thread } = await dispatch(() => sourceRpc.request('thread/read', {threadId:b.threadId, includeTurns:false}));
+        return dispatch(ownerDigest => scheduleReceipt(scheduler.create(
+          { ...b, threadTitle: thread.name || thread.preview || 'Local chat' },
+          {kind:'create',requestId:b.requestId,source:clientSurface(req)},
+          ownerDigest
+        )));
+      };
     } else {
       operation = `schedule:${scheduleMatch[2]}:${scheduleMatch[1]}`;
       const context={kind:scheduleMatch[2],requestId:b.requestId,source:clientSurface(req)};
