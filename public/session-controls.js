@@ -7,7 +7,8 @@ export function sessionControls({ api, getDetail, refresh, notice, requestId, ar
     const current = () => generation === getGeneration() && threadId === getDetail()?.thread.id;
     if (!threadId || (action === 'edit' && editor?.threadId !== threadId)) return false;
     try {
-      await formAttempts.submit('/api/threads/' + threadId + '/goal', { action, ...fields }, {
+      const expectedRevision = action === 'edit' ? editor.revision : getDetail()?.goalRevision;
+      await formAttempts.submit('/api/threads/' + threadId + '/goal', { action, expectedRevision, ...fields }, {
         current, entity: 'goal:' + threadId
       });
       if (!current()) return false;
@@ -24,7 +25,7 @@ export function sessionControls({ api, getDetail, refresh, notice, requestId, ar
   byId('edit-goal').onclick = () => {
     const detail = getDetail();
     if (!detail?.goal) return;
-    editor = { threadId: detail.thread.id, generation: getGeneration() };
+    editor = { threadId: detail.thread.id, generation: getGeneration(), revision: detail.goalRevision };
     byId('goal-form').querySelector('button:not([type="button"])').disabled = false;
     byId('goal-text').value = detail.goal.objective;
     byId('goal-budget').value = detail.goal.tokenBudget || '';
