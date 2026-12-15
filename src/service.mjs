@@ -10,6 +10,7 @@ export { checkId, checkText } from './validation.mjs';
 import { messageInput, readUploadedImage } from './uploads.mjs';
 import { RUNTIME } from './config.mjs';
 import { ItemHistory } from './item-history.mjs';
+import { readMessageText } from './message-text.mjs';
 import { mergeHistory } from './merge-history.mjs';
 import {
   visibleChildEvent,
@@ -34,6 +35,17 @@ export function limitOutput(value) {
   if (typeof value === 'string' && value.length > 18000)
     return value.slice(0, 9000) + '\n[…display shortened…]\n' + value.slice(-9000);
   return value;
+}
+
+export function messageTextRoute(service, method, url) {
+  if (method !== 'GET') return;
+  const match = /^\/api\/threads\/([a-zA-Z0-9_-]+)\/messages\/([a-zA-Z0-9_-]+)\/text$/.exec(
+    url.pathname
+  );
+  if (!match) return;
+  const turns = url.searchParams.getAll('turnId');
+  if (turns.length !== 1) throw new HttpError(400, 'A single message turn ID is required.');
+  return service.messageText(match[1], turns[0], match[2]);
 }
 
 export class BridgeService extends EventEmitter {
@@ -464,6 +476,33 @@ export class BridgeService extends EventEmitter {
     });
     assertCurrent();
     return turns.data.find((t) => t.status === 'inProgress') || null;
+  }
+
+  async messageText(threadId, turnId, itemId) {
+    checkId(threadId);
+    checkId(turnId);
+    checkId(itemId);
+    const epoch = () => this.rpc.epochFor?.(threadId) ?? this.rpc.epoch;
+    const owner = epoch();
+    const { thread } = await this.rpc.request('thread/read', { threadId, includeTurns: false });
+    if (thread?.id !== threadId) throw new HttpError(404, 'Chat not found.');
+    const verifyOwner = () => {
+      if (this.disposed || epoch() !== owner)
+        throw new HttpError(409, 'The native message owner changed. Refresh the chat.');
+    };
+    verifyOwner();
+    const result = await readMessageText({
+      rpc: this.rpc,
+      threadId,
+      turnId,
+      itemId,
+      // Resolve the same aliases as publicItem without registering attachment URLs.
+      resolveItem: (item) => this.identifyItem(threadId, item, turnId)
+    });
+    verifyOwner();
+    const text = this.savedQuestions.redact?.(result.text) ?? result.text;
+    if (text === result.text) return result;
+    return { ...result, text, revision: crypto.createHash('sha256').update(text).digest('hex') };
   }
 
   async history(id, cursor) {

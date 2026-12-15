@@ -1,3 +1,5 @@
+import {renderMessageContent,copyText,copyTextPromise} from './message-content.js';
+import {installMessageActions} from './message-actions.js';
 import {nativeReview,installNativeReview} from './native-review.js';
 import {isContinuableNativeReview,isNativePrecaution} from './review-state.js';
 import {ComposerDrafts} from './composer-drafts.js';
@@ -265,16 +267,69 @@ function staleThreadStatuses(id){
   state.threads=state.threads.map(thread=>!id||thread.id===id?{...thread,statusKnown:false,statusStale:true,statusSource:'unavailable'}:thread);
   renderThreads();
 }
-function itemObject(entry) { return entry.item || entry; }
+function itemObject(entry) {
+  const item=entry.item||entry;
+  return entry.turnId&&!item.bridgeTurnId ? {...item,bridgeTurnId:entry.turnId} : item;
+}
+const messageViews = new WeakMap();
+const shortenedMessage = text => text.includes('\n[…display shortened…]\n');
+function messageText(item) {
+  return item.type === 'userMessage' ? displayUserText((item.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n')) : item.text || '';
+}
+async function loadMessageText(view) {
+  const {threadId,item,revision}=view;
+  const turnId=item.bridgeTurnId;
+  if(!turnId)throw Error('Refresh this chat to load the original message.');
+  const result=await api('/api/threads/'+encodeURIComponent(threadId)+'/messages/'+encodeURIComponent(item.id)+'/text?turnId='+encodeURIComponent(turnId));
+  const role=item.type==='userMessage'?'user':'assistant';
+  if(view.revision!==revision||state.threadId!==threadId||result?.threadId!==threadId||
+    result.turnId!==turnId||result.itemId!==item.id||result.role!==role||typeof result.text!=='string')
+    throw Error('The original message changed. Load it again.');
+  return role==='user'?displayUserText(result.text):result.text;
+}
+function updateMessageView(node,item) {
+  const view=messageViews.get(node);
+  if(!view)return;
+  const changed=view.item.bridgeTurnId!==item.bridgeTurnId||view.item.id!==item.id||view.item.type!==item.type;
+  view.item=item;
+  const text=messageText(item);
+  if(changed||view.text!==text){
+    view.revision=Symbol();
+    view.fullText=undefined;
+    view.text=text;
+    if(shortenedMessage(text)) {
+      view.body.replaceChildren(document.createTextNode(text));
+      const button=el('button','message-full-text','Show full message');button.type='button';
+      button.onclick=async()=>{
+        button.disabled=true;
+        try {
+          const full=await loadMessageText(view);
+          if(!button.isConnected)return;
+          view.fullText=full;
+          renderMessageContent(view.body,full);
+        } catch(error){if(button.isConnected){notice(error.message);button.disabled=false;}}
+      };
+      view.body.append(button);
+    } else renderMessageContent(view.body,text);
+  }
+  view.actions?.update({text});
+}
 function messageNode(item) {
   if (['reasoning', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode'].includes(item.type)) return null;
   if (item.type === 'userMessage' || item.type === 'agentMessage' || item.type === 'plan') {
-    const text = item.type === 'userMessage' ? displayUserText((item.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n')) : item.text || '';
+    const text = messageText(item);
     const pictures=item.type==='userMessage'?(item.content || []).filter(c=>c.type==='image' && c.url?.startsWith('/api/')):[];
     if (!text && !pictures.length) return null;
     const node = el('article', `message ${item.type === 'userMessage' ? 'user' : 'assistant'}`);
     node.append(el('div', 'role', item.type === 'userMessage' ? 'You' : item.type === 'plan' ? 'Plan' : 'Codex'));
-    if(text)node.append(el('div', 'body', text));
+    const body=el('div','body');node.append(body);
+    const view={threadId:state.threadId,item,body,text:null,actions:null};messageViews.set(node,view);
+    if(item.type!=='plan')view.actions=installMessageActions(node,{role:item.type==='userMessage'?'user':'assistant',text,copy:value=>{
+      if(!shortenedMessage(value))return copyText(value);
+      if(view.fullText!==undefined)return copyText(view.fullText);
+      return copyTextPromise(loadMessageText(view));
+    }});
+    updateMessageView(node,item);
     if(pictures.length){
       const images=el('div','message-images');
       for(const picture of pictures){const image=el('img');image.loading='lazy';image.alt='Attached image';image.src=picture.url;images.append(image);}
@@ -308,8 +363,9 @@ function renderMessages(earlier = false) {
       const detailsOpen = previous?.node.querySelector('details')?.open;
       // Reuse the text node when only a streamed message body changed. Other
       // messages, tool expanders and the user's selection stay in the DOM.
-      if (previous?.node.className === node.className && node.querySelector('.body')) {
-        previous.node.querySelector('.body').textContent = node.querySelector('.body').textContent; node = previous.node;
+      if (previous?.node.className === node.className && previous.item.type===item.type && node.querySelector('.body') && JSON.stringify(previous.item.content?.filter(c=>c.type==='image'))===JSON.stringify(item.content?.filter(c=>c.type==='image'))) {
+        messageViews.get(node)?.actions?.destroy();
+        updateMessageView(previous.node,item);node=previous.node;
       } else if (detailsOpen && node.querySelector('details')) node.querySelector('details').open = true;
     }
     if (node.dataset.item !== item.id) node.dataset.item = item.id;
@@ -423,7 +479,7 @@ function renderStreamedMessages(itemId) {
       const isCommand = item?.type === 'commandExecution';
       const target = row?.node.querySelector(isCommand ? '.tool-output' : '.body');
       if (!target || (!isCommand && !['agentMessage','plan'].includes(item?.type))) { renderMessages(); break; }
-      target.textContent = isCommand ? item.aggregatedOutput || '' : item.text || '';
+      if(isCommand)target.textContent=item.aggregatedOutput||'';else updateMessageView(row.node,item);
       const expanded=isCommand && row.node.querySelector('.tool-full-output');
       if (expanded) expanded.textContent=target.textContent;
       row.item = item; row.signature = JSON.stringify(item);
