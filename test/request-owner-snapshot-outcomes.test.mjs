@@ -242,7 +242,7 @@ test('real owner routing retains A callback across B inventory and sends one exp
   const fallback = new EventEmitter(), sockets = [];
   fallback.ready = true;
   fallback.epoch = 1;
-  const rpc = new RoutedRpc(fallback, hub), service = new BridgeService(rpc, {}, { requestScope: 'synthetic-engine-inventory' });
+  let rpc = new RoutedRpc(fallback, hub), service = new BridgeService(rpc, {}, { requestScope: 'synthetic-engine-inventory' });
   const resolved = [], answersA = [], answersB = [];
   service.on('event', event => { if (event.method === 'bridge/requestResolved') resolved.push(event); });
   t.after(async () => {
@@ -297,6 +297,16 @@ test('real owner routing retains A callback across B inventory and sends one exp
   assert.equal(service.approvalViews(threadId)[0]?.status, 'sending');
   await delivered;
   fallback.emit('disconnected');
+  const next = Object.assign(new EventEmitter(), {ready:true, epoch:1});
+  const previousService = service;
+  const previousRpc = rpc;
+  rpc = new RoutedRpc(next, hub);
+  service = new BridgeService(rpc, {}, {requestScope:'replacement-process', previousService});
+  previousService.dispose();
+  previousRpc.dispose();
+  service.on('event', event => { if (event.method === 'bridge/requestResolved') resolved.push(event); });
+  assert.equal(service.approvalViews(threadId)[0]?.id, original.id);
+  await assert.rejects(service.answer(original.id, {threadId, decision:'decline'}), {code:'delivery_unknown'});
   assert.equal(service.approvalViews(threadId)[0]?.status, 'sending');
   assert.deepEqual(answersA, [{ type: 'answer', id: 7, result: { decision: 'decline' } }]);
   assert.deepEqual(answersB, []);
@@ -334,3 +344,37 @@ for (const ownerId of ['', ' ', '\t\n']) {
     assert.equal(hub.routes.has(threadId), false);
   });
 }
+test('service replacement keeps uncertain answers only for identical callbacks on the same live hub', async t => {
+  const request = callback('editor');
+  const hub = {};
+  const services = [];
+  let writes = 0;
+  const replace = (previousService, owner, pending) => {
+    const rpc = Object.assign(new EventEmitter(), {
+      hub: owner, epoch: 1, ready: true, pendingRequests: () => [pending],
+      respond: async () => { writes++; throw Error('No confirmation'); }
+    });
+    const service = new BridgeService(rpc, {}, {previousService, requestScope:'process-' + services.length});
+    services.push(service);
+    previousService?.dispose();
+    return service;
+  };
+  t.after(() => services.forEach(service => service.dispose()));
+  const first = replace(undefined, hub, request);
+  const [original] = first.approvalViews(threadId);
+  await assert.rejects(first.answer(original.id, {threadId, decision:'decline'}), /No confirmation/);
+  const second = replace(first, hub, structuredClone(request));
+  assert.equal(first.savedQuestions.listenerCount('resolved'), 0);
+  assert.equal(second.savedQuestions.listenerCount('resolved'), 1);
+  assert.equal(second.approvalViews(threadId)[0].status, 'unknown');
+  await assert.rejects(second.answer(original.id, {threadId, decision:'decline'}), {code:'delivery_unknown'});
+  await assert.rejects(first.answer(original.id, {threadId, decision:'decline'}), /Connection changed/);
+  const changed = structuredClone(request);
+  changed.params.command = 'different';
+  const third = replace(second, hub, changed);
+  assert.notEqual(third.approvalViews(threadId)[0].id, original.id);
+  assert.equal(third.approvalViews(threadId)[0].status, 'pending');
+  const fourth = replace(third, {}, changed);
+  assert.notEqual(fourth.approvalViews(threadId)[0].id, third.approvalViews(threadId)[0].id);
+  assert.equal(writes, 1);
+});

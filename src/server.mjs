@@ -532,8 +532,9 @@ server.listen(config.webPort, config.webHost, async () => {
   recovery=recoverBackend({
     connect:()=>connectBackend(loadConfig(),backendToken),
     connected:state=>{
-      service?.dispose();rpc?.dispose();
-      backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{editorQueue,editorDrafts,bridgeDrafts,editorHosts,journal,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
+      const previousService=service,previousRpc=rpc;
+      backendState=state;rpc=new RoutedRpc(state.rpc,ownerHub);service=new BridgeService(rpc,config,{previousService,editorQueue,editorDrafts,bridgeDrafts,editorHosts,journal,savedQuestions:new SavedQuestions({receipts:journal,redact:text=>text.replaceAll(accessToken,'[access code]').replaceAll(backendToken,'[access code]')}),requestScope:state.pid&&state.startedAt?JSON.stringify([state.pid,state.startedAt]):crypto.randomUUID()});
+      previousService?.dispose();previousRpc?.dispose();
       service.maintenance=maintenance.busy||lifecycleMaintenance;service.queues.suspended=maintenance.busy||lifecycleMaintenance;
       service.on('event',event=>{publish(event);if(['bridge/queueResumed','bridge/settingsChanged'].includes(event.method))nativeFallback.changed(event.params.threadId).catch(()=>{});});backendError=null;threadStreams.reset();scheduler?.arm();
       attention.invalidate();

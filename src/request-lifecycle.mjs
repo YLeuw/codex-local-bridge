@@ -59,6 +59,20 @@ export class RequestLifecycle extends EventEmitter {
       this.emit('event', { method: 'bridge/requestResolved', params });
     this.savedQuestions.on('resolved', this.savedResolved);
   }
+  /** @param {RequestPorts} ports */
+  rebind(ports) {
+    // The editor hub outlives the fallback. Preserve timers, confirmation
+    // promises and uncertain outcomes only for callbacks it still owns.
+    this.savedQuestions.off('resolved', this.savedResolved);
+    this.removeAllListeners('event');
+    this.rpc = ports.rpc;
+    this.disconnect();
+    this.savedQuestions = ports.savedQuestions;
+    this.savedQuestions.on('resolved', this.savedResolved);
+    this.read = ports.read;
+    this.send = ports.send;
+    this.requestScope = ports.requestScope;
+  }
   /** @param {import('./lifecycle-contracts.js').RequestEnvelope} m */
   receive(m) {
     // Replays retain the card and draft. A changed callback or engine scope
