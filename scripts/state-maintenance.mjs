@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { appendAudit, readArchive } from '../src/audit-archive.mjs';
 import path from 'node:path';
 import { verifyStateBackup, restoreStateBackup } from '../src/state-backup.mjs';
 import { recoverStorageCipher, installRecoveredKey } from '../src/protected-storage.mjs';
@@ -16,6 +17,8 @@ try {
         '--trusted-key',
         '--destination',
         '--recovery-key',
+        '--schedule-head',
+        '--device-head',
         '--schedule-checkpoint',
         '--checkpoint-backup',
         '--device-checkpoint'
@@ -27,7 +30,39 @@ try {
       throw Error('Invalid maintenance arguments.');
     options[args[i]] = args[i + 1];
   }
-  if (['backup', 'compact'].includes(action)) {
+  const readCheckpoint = async (file) => {
+    if (!file) return undefined;
+    try {
+      return JSON.parse(await fs.readFile(file, 'utf8'));
+    } catch {
+      throw Error('Cannot read the supplied checkpoint as JSON.');
+    }
+  };
+
+  if (action === 'archive') {
+    const kind = options['--schedule-checkpoint'] ? 'schedule' : 'device';
+    const input = '--' + kind + '-checkpoint',
+      head = '--' + kind + '-head';
+    if (
+      !options[input] ||
+      !options['--destination'] ||
+      !options['--trusted-key'] ||
+      Object.keys(options).some(
+        (name) => ![input, head, '--destination', '--trusted-key'].includes(name)
+      )
+    )
+      throw Error(
+        'Supply one audit export, its trusted key, an archive destination and the previous head for appends.'
+      );
+    const result = await appendAudit(
+      options['--destination'],
+      kind,
+      await readCheckpoint(options[input]),
+      await fs.readFile(options['--trusted-key']),
+      options[head]
+    );
+    console.log(JSON.stringify(result));
+  } else if (['backup', 'compact'].includes(action)) {
     if (!options['--runtime'] || Object.keys(options).length !== 1)
       throw Error('Use backup or compact with --runtime <active-runtime-directory>.');
     const runtime = path.resolve(options['--runtime']);
@@ -48,16 +83,30 @@ try {
         'Use verify/restore with --backup <directory> --trusted-key <public-key.pem> and, for restore, --destination <new-runtime-directory>.'
       );
     const key = await fs.readFile(options['--trusted-key']);
-    const readCheckpoint = async (file) => {
-      if (!file) return undefined;
-      try {
-        return JSON.parse(await fs.readFile(file, 'utf8'));
-      } catch {
-        throw Error('Cannot read the supplied checkpoint as JSON.');
+
+    const checkpoint = async (kind) => {
+      const file = options['--' + kind + '-checkpoint'];
+      const tip = options['--' + kind + '-head'];
+      if (!tip) return readCheckpoint(file);
+      if (!file) throw Error('A retained head requires its archive directory.');
+      if (action === 'restore') {
+        const destination = path.resolve(options['--destination']);
+        const target = path.join(
+          await fs.realpath(path.dirname(destination)),
+          path.basename(destination)
+        );
+        const relative = path.relative(await fs.realpath(file), target);
+        if (
+          !path.isAbsolute(relative) &&
+          relative !== '..' &&
+          !relative.startsWith('..' + path.sep)
+        )
+          throw Error('Restore outside the retained archive.');
       }
+      return readArchive(file, kind, key, tip);
     };
-    const scheduleCheckpoint = await readCheckpoint(options['--schedule-checkpoint']);
-    const deviceCheckpoint = await readCheckpoint(options['--device-checkpoint']);
+    const scheduleCheckpoint = await checkpoint('schedule');
+    const deviceCheckpoint = await checkpoint('device');
     const checkpointBackup = options['--checkpoint-backup'];
     const cipher = options['--recovery-key']
       ? recoverStorageCipher(await fs.readFile(options['--recovery-key']), await readPassphrase())
@@ -88,7 +137,7 @@ try {
     }
   } else
     throw Error(
-      'Usage: state-maintenance.mjs backup|compact --runtime <directory>, or verify|restore --backup <directory> --trusted-key <public-key.pem> [--destination <new-runtime-directory>] [--checkpoint-backup <directory>] [--schedule-checkpoint <audit.json>] [--device-checkpoint <audit.json>].'
+      'Usage: state-maintenance.mjs archive --trusted-key <public-key.pem> --destination <archive> (--schedule-checkpoint <file> [--schedule-head <hash>] or --device-checkpoint <file> [--device-head <hash>]), backup|compact --runtime <directory>, or verify|restore --backup <directory> --trusted-key <public-key.pem> [--destination <new-runtime-directory>] [--checkpoint-backup <directory>] [--schedule-checkpoint <file-or-directory> [--schedule-head <hash>]] [--device-checkpoint <file-or-directory> [--device-head <hash>]].'
     );
 } catch (error) {
   console.error(error.message);

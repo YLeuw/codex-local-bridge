@@ -241,6 +241,32 @@ node scripts/state-maintenance.mjs verify --backup <backup-directory> --trusted-
 
 Each supplied audit must verify under the trusted key and its signed head must appear in the backup's history. A newer revocation, divergent history or missing device history stops restoration before creating the destination. If a checkpoint is omitted, the command cannot detect changes made after that backup for that history. These checks cover one signing key. Keep the restore guard in place and reconcile browser revocations and delivery receipts before activation.
 
+### Archive signed schedule and device history incrementally
+
+Use this offline procedure to retain a private record of historical approvals, revocations and schedule revisions. Start with a full audit JSON export and an independently trusted public key. Choose a new directory outside the runtime and backup folders on private encrypted storage. The files are readable JSON and can include device names and identifiers. Keep them out of source control and diagnostic uploads.
+
+```powershell
+node scripts/state-maintenance.mjs archive --trusted-key <public-key.pem> --schedule-checkpoint <first.json> --destination <archive>
+node scripts/state-maintenance.mjs archive --trusted-key <public-key.pem> --schedule-checkpoint <later.json> --destination <archive> --schedule-head <previous-head>
+node scripts/state-maintenance.mjs verify --backup <backup> --trusted-key <public-key.pem> --schedule-checkpoint <archive> --schedule-head <latest-head>
+```
+
+Save the returned `head` separately from the directory after each successful export. Each append verifies the existing history and adds only new signed records. An unchanged export returns zero appended records. For devices, use a separate directory and replace both schedule flags with `--device-checkpoint` and `--device-head`. Start after the first enrollment. Pass the same checkpoint and head pairs to `restore` with a fresh destination. Both histories can be checked together.
+
+Use one writer at a time. If an append is interrupted, preserve the original files. Rebuild in a new directory from the last trusted full export, compare its head with the separately saved value, then append the newer export again. Never substitute a head recovered solely from suspect files. Verification replays the full history in memory and requires one signing key throughout. This procedure leaves live logs, receipt identities and capacity limits unchanged.
+
+### Retention rules and signing-key changes
+
+Keep the latest receipt for each request identity, including completed, pending and uncertain requests. A schedule can outlive a browser session. An offline client or restored backup can present an old request again. Neither elapsed time nor a successful audit export proves that retrying it is safe. Receipt compaction can remove superseded transitions while retaining the final decision. There is no expiry date for that decision.
+
+**Before introducing automatic expiry**, require a durable minimum accepted request generation across every writer, offline client and supported restore path. Prove that a request older than the minimum fails before dispatch, including after a downgrade or restoration. Keep unresolved deliveries and referenced attachments until reconciled. Until all readers enforce this rule, preserve the identity index.
+
+**Before rotating a signing key**, preserve the original public key and all audit segments. The current device installation ID derives from the signing key, and existing enrollment proofs bind that ID. Replacing the key file invalidates those proofs. Current recovery rejects a different signing key.
+
+A future rotation needs a transition record signed by both keys that binds the old and new public keys, installation IDs, both audit heads and the receipt checkpoint. Retain the latest transition digest independently. Verify each historical signature with its original key and reject missing transitions, forks and older generations before activation. Require fresh enrollment for the new installation and carry forward revoked key IDs. If the old key is lost or compromised, require independent recovery review. A new key alone cannot attest to the old history.
+
+Live log rotation also needs an atomic switch between verified generations. Keep the old generation readable until recovery from interruption on both sides of that switch has been demonstrated. Exporting segments alone does not lift the live device audit limit.
+
 ### Check disk space before backup or restore
 
 The Windows Health view estimates the next backup from the current source files, excluding existing backups and diagnostics. It warns when free space is below that size or below twice that size. The estimate excludes new encryption and filesystem overhead. A partial scan cannot establish that enough space is available. If space is low, free unrelated storage or move verified backup copies to private storage. Keep receipt history and referenced uploads intact.
