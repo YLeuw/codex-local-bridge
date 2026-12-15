@@ -4,6 +4,10 @@ Use this guide to diagnose a local installation, update it safely, manage its da
 
 ## When a receipt cannot be saved
 
+Compaction checks the current receipt file against the running writer before replacement and checks the installed snapshot before accepting more writes. A failed replacement can leave the original intact. If the writer cannot verify that original, it blocks new delivery. Preserve the file and reconcile uncertain actions before recovery. Never truncate the journal to make it readable. A complete older prefix can still look valid after a restart without an independent checkpoint.
+
+Run `node scripts/check-receipt-capacity.mjs` from a source checkout to measure receipt startup. It writes 16,384 synthetic encrypted identities in a temporary directory, opens them in three separate Node processes and removes the fixture. Each sample must load the journal in at most 10 seconds and stay within 192 MiB peak process RSS through loading. The check verifies completed, pending and uncertain decisions near the beginning, middle and end. These are engineering budgets for this fixture. They exclude editor startup and OS cache eviction. Larger records or more identities can cost more.
+
 If the PC reports `receipt_unavailable`, it could not prepare the initial receipt and did not send the action. Check local storage health before trying again.
 
 If it reports `delivery_unknown`, the action may already have reached Codex. Check the original chat and its queue before submitting anything new. Keep the receipt files intact. After an ambiguous disk write, the Bridge blocks further writes until the stored records can be verified again. A failure preparing an encrypted record before a disk write does not invalidate unrelated receipts.
