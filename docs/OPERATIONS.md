@@ -241,6 +241,12 @@ node scripts/state-maintenance.mjs verify --backup <backup-directory> --trusted-
 
 Each supplied audit must verify under the trusted key and its signed head must appear in the backup's history. A newer revocation, divergent history or missing device history stops restoration before creating the destination. If a checkpoint is omitted, the command cannot detect changes made after that backup for that history. These checks cover one signing key. Keep the restore guard in place and reconcile browser revocations and delivery receipts before activation.
 
+### Check disk space before backup or restore
+
+The Windows Health view estimates the next backup from the current source files, excluding existing backups and diagnostics. It warns when free space is below that size or below twice that size. The estimate excludes new encryption and filesystem overhead. A partial scan cannot establish that enough space is available. If space is low, free unrelated storage or move verified backup copies to private storage. Keep receipt history and referenced uploads intact.
+
+Restore checks available space for the files copied unchanged. Use a new directory outside the backup and any checkpoint directory, including folders reached through junctions. If the disk fills during recovery, keep the incomplete destination disabled. Free space, verify the original backup and restore into a fresh directory.
+
 ### Check delivery history against a retained backup
 
 Save a full signed backup separately after important deliveries or revocations. To check a candidate against that known history, pass `--checkpoint-backup` to both commands. Use the same trusted public key for both backups. Keep both directories unchanged during verification and restoration.

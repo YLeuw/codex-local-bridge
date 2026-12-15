@@ -116,9 +116,20 @@ class BridgeSetup : Form {
  void ShowHealth(){
   var health=Obj(Get(model,"health"));if(health==null){Paragraph("Recheck to load current component health.",45);return;}
   var version=Obj(Get(health,"versions"));Paragraph("Installed "+(Get(version,"installed")==null?"unavailable":TextOf(Get(version,"installed")))+" · Running "+(Get(version,"running")==null?"unavailable":TextOf(Get(version,"running"))),35);
-  foreach(var row in Obj(Get(health,"components"))){var value=Obj(row.Value);string state=TextOf(Get(value,"state"));bool ready=state=="ready"||state=="approved";string label=row.Key=="web"?"Bridge":row.Key=="backend"?"Codex sign-in":row.Key=="native"?"VS Code connection":row.Key=="tailscale"?"Private phone connection":row.Key=="watchers"?"Live updates":row.Key=="phone"?"Phone pairing":Char.ToUpperInvariant(row.Key[0])+row.Key.Substring(1);Paragraph(label+": "+state.Replace('_',' ')+(ready?"":" — "+TextOf(Get(value,"action"))),ready?35:65);}
-  var storage=Obj(Get(health,"storage"));if(storage==null){Paragraph("Aggregate disk usage is unavailable. Recheck when the local service is ready.",55);return;}
+  var storage=Obj(Get(health,"storage"));
+  string space=TextOf(Get(Obj(Get(storage,"backupForecast")),"space"));
+  if(space=="insufficient"||space=="low"){
+    string message=space=="insufficient"?"There may not be enough disk space for the next backup. Free space before backing up.":"Backup space is running low. Check free disk space before the next backup.";
+    var warning=Paragraph(message,68);
+    warning.Padding=new Padding(12,6,12,6);
+    warning.TextAlign=ContentAlignment.MiddleLeft;
+    warning.BackColor=Color.FromArgb(255,244,211);
+    warning.ForeColor=Color.FromArgb(91,56,6);
+  }
+  foreach(var row in Obj(Get(health,"components"))){var value=Obj(row.Value);string state=TextOf(Get(value,"state"));bool ready=state=="ready"||state=="approved";string label=row.Key=="web"?"Bridge":row.Key=="backend"?"Codex sign-in":row.Key=="native"?"VS Code connection":row.Key=="tailscale"?"Private phone connection":row.Key=="watchers"?"Live updates":row.Key=="phone"?"Phone pairing":row.Key=="storage"?"Storage access":Char.ToUpperInvariant(row.Key[0])+row.Key.Substring(1);Paragraph(label+": "+state.Replace('_',' ')+(ready?"":" — "+TextOf(Get(value,"action"))),ready?35:65);}
+  if(storage==null){Paragraph("Aggregate disk usage is unavailable. Recheck when the local service is ready.",55);return;}
   Paragraph("Private data: "+(Convert.ToInt64(Get(storage,"totalBytes"))/1024/1024)+" MB"+(Yes(Get(storage,"incomplete"))?" · partial inspection":""),35);
+  if(space=="unknown")Paragraph("Free disk space could not be checked.",35);
   foreach(var category in Obj(Get(storage,"categories"))){var usage=Obj(category.Value);Paragraph(category.Key+": "+(Convert.ToInt64(Get(usage,"bytes"))/1024/1024)+" MB / "+(Convert.ToInt64(Get(usage,"budgetBytes"))/1024/1024)+" MB budget · "+TextOf(Get(usage,"files"))+" files"+(Yes(Get(usage,"overBudget"))?" · over budget":""),40);}
   Paragraph("Read-only inspection · excluded entries: "+TextOf(Get(storage,"skipped"))+" · "+TextOf(Get(storage,"inspectedAt")),45);
  }
@@ -163,7 +174,18 @@ class BridgeSetup : Form {
    call("recheck",null);render("05-tailscale-offline");call("recheck",null);call("next",null);render("06-pair-qr");
    call("recheck",null);form.devices.SelectedIndex=0;var approveButton=form.content.Controls.Cast<Control>().First(control=>control.Text=="Approve matching browser");form.content.ScrollControlIntoView(approveButton);render("06-observed-key");if(form.devices.Items.Count!=1||form.compared.Checked)throw new InvalidOperationException("fixture_pairing_not_explicit");
    var device=(Choice)form.devices.Items[0];call("approve-browser",new{deviceId=device.Id,keyId=device.Label});call("next",null);render("07-readiness");
-   call("initialize",null);call("view",new{view="settings"});render("08-settings");call("view",new{view="health"});render("09-health");if(!form.content.Controls.Cast<Control>().Any(control=>control.Text.Contains("partial inspection"))||!form.content.Controls.Cast<Control>().Any(control=>control.Text.Contains("over budget")))throw new InvalidOperationException("fixture_storage_state_missing");form.content.ScrollControlIntoView(form.content.Controls.Cast<Control>().First(control=>control.Text.StartsWith("Read-only inspection")));render("09-storage-budgets");call("view",new{view="remove"});render("10-remove-retain-data");
+   call("initialize",null);call("view",new{view="settings"});render("08-settings");call("view",new{view="health"});render("09-health");if(!form.content.Controls.Cast<Control>().Any(control=>control.Text.Contains("partial inspection"))||!form.content.Controls.Cast<Control>().Any(control=>control.Text.Contains("over budget")))throw new InvalidOperationException("fixture_storage_state_missing");form.content.ScrollControlIntoView(form.content.Controls.Cast<Control>().First(control=>control.Text.StartsWith("Read-only inspection")));render("09-storage-budgets");
+   var storage=Obj(Get(Obj(Get(form.model,"health")),"storage"));
+   storage["incomplete"]=false;
+   storage["skipped"]=0;
+   storage["backupForecast"]=new Dictionary<string,object>{{"sourceBytes",4096},{"space","insufficient"}};
+   form.Draw();
+   var warning=form.content.Controls.Cast<Control>().Single(control=>control.Text.Contains("enough disk space"));
+   form.content.ScrollControlIntoView(warning);
+   render("09-backup-space");
+   if(warning.Height<warning.GetPreferredSize(new Size(warning.Width,0)).Height)throw new InvalidOperationException("fixture_space_warning_clipped");
+   results.Add("backup_space_warning");
+   call("view",new{view="remove"});render("10-remove-retain-data");
    call("copy-report",null);call("save-settings",new{timeZone="Europe/London",keepAwake="never",startup=false});call("stop",null);call("start",null);call("cancel",null);
    if(Directory.Exists(root))throw new InvalidOperationException("fixture_created_installation");
    File.WriteAllText(Path.Combine(output,"self-test.json"),Json.Serialize(new{format=1,synthetic=true,interactiveWindowsAcceptance=false,physicalPhoneAcceptance=false,passed=true,checks=results}));return 0;

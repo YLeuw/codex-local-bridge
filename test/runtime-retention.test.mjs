@@ -10,6 +10,39 @@ import {
   readProtectedLog
 } from '../src/protected-logging.mjs';
 import { runtimeStorageUsage } from '../src/runtime-storage.mjs';
+import { healthReport } from '../src/health-report.mjs';
+
+test('backup space forecast excludes prior copies, hides labels and never guesses after an incomplete scan', async (t) => {
+  const { root } = fixture(t);
+  fs.mkdirSync(path.join(root, 'backups'));
+  fs.writeFileSync(path.join(root, 'backups', 'old'), Buffer.alloc(50000));
+  fs.writeFileSync(path.join(root, 'receipts.jsonl'), Buffer.alloc(4096));
+  fs.writeFileSync(path.join(root, 'config.json'), Buffer.alloc(4096));
+  fs.writeFileSync(path.join(root, 'server-private.cblog'), Buffer.alloc(3000));
+  let blocks = 1n;
+  t.mock.method(fs.promises, 'statfs', async () => {
+    if (blocks === null) throw Error('private-location');
+    return { bavail: blocks, bsize: 4096n };
+  });
+  for (const [available, expected] of [
+    [1n, 'insufficient'],
+    [2n, 'low'],
+    [3n, 'low'],
+    [4n, 'room'],
+    [null, 'unknown']
+  ]) {
+    blocks = available;
+    const storage = await runtimeStorageUsage(root);
+    assert.deepEqual(storage.backupForecast, { sourceBytes: 8192, space: expected });
+    assert.doesNotMatch(JSON.stringify(storage), /private-location/);
+    const report = healthReport({ storage });
+    assert.deepEqual(report.storage.backupForecast, storage.backupForecast);
+    storage.backupForecast.space = 'private-location';
+    assert.equal(healthReport({ storage }).storage.backupForecast, undefined);
+  }
+  const partial = await runtimeStorageUsage(root, { maxEntries: 1 });
+  assert.deepEqual(partial.backupForecast, { sourceBytes: null, space: 'unknown' });
+});
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-retention-'));
