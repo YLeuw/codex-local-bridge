@@ -24,6 +24,7 @@ function fixture(responses, warm = false) {
   element('phone-disabled').textContent = (html.match(/<section\b[^>]*\bid="phone-disabled"[^>]*>([\s\S]*?)<\/section>/)?.[1] || '').replace(/<[^>]*>/g, ' ');
   const context = vm.createContext({
     AbortController, URLSearchParams,
+    formAttempts: { cleared: false, clear() { this.cleared = true; } },
     fetch: async (url, options) => {
       requests.push({ url, method: options?.method || 'GET' });
       const response = responses[Math.min(requests.length - 1, responses.length - 1)];
@@ -67,6 +68,7 @@ for (const warm of [false, true]) {
       'Permanent disablement must explain the local-PC operator/re-pair action');
     assert.equal(f.context.reconnectTimer, null);
     assert.equal(f.context.state.phoneAccessDisabled, true);
+    assert.equal(f.context.formAttempts.cleared, true);
     assert.equal(f.element('phone-disabled').hidden, false);
     assert.equal(f.element('app').hidden, true);
     assert.equal(f.element('login').hidden, true);
@@ -107,6 +109,7 @@ test('a genuinely transient structured503 still recovers without replaying unsen
   assert.ok(f.timers.size > 0);
   await f.tick();
   assert.equal(f.requests.length, 2);
+  assert.equal(f.context.formAttempts.cleared, false, 'A transient outage must keep retry identities');
   assert.equal(f.element('app').hidden, false);
   assert.equal(f.transports, 1);
   assert.equal(f.element('message').value, f.draft.text);

@@ -1,44 +1,62 @@
 const byId = (id) => document.getElementById(id);
-export function sessionControls({ api, getDetail, refresh, notice, requestId, archived }) {
-  let editingThread = null,
+export function sessionControls({ api, getDetail, refresh, notice, requestId, archived, formAttempts, getGeneration }) {
+  let editor = null,
     archiving = false;
   async function goalAction(action, fields = {}) {
-    const threadId = action === 'edit' ? editingThread : getDetail()?.thread.id;
-    if (!threadId) return;
-    const result = await api('/api/threads/' + threadId + '/goal', {
-      requestId: requestId(),
-      action,
-      ...fields
-    });
-    await refresh();
-    return result;
+    const threadId = getDetail()?.thread.id, generation = getGeneration();
+    const current = () => generation === getGeneration() && threadId === getDetail()?.thread.id;
+    if (!threadId || (action === 'edit' && editor?.threadId !== threadId)) return false;
+    try {
+      await formAttempts.submit('/api/threads/' + threadId + '/goal', { action, ...fields }, {
+        current, entity: 'goal:' + threadId
+      });
+      if (!current()) return false;
+      try { await refresh(); }
+      catch { if (current()) notice('Goal updated. Refresh the chat to see it.', true); }
+      return current();
+    } catch (error) {
+      if (current()) throw error;
+      return false;
+    }
   }
   byId('pause-goal').onclick = () => goalAction('pause').catch((e) => notice(e.message, true));
   byId('delete-goal').onclick = () => goalAction('delete').catch((e) => notice(e.message, true));
   byId('edit-goal').onclick = () => {
     const detail = getDetail();
     if (!detail?.goal) return;
-    editingThread = detail.thread.id;
+    editor = { threadId: detail.thread.id, generation: getGeneration() };
+    byId('goal-form').querySelector('button:not([type="button"])').disabled = false;
     byId('goal-text').value = detail.goal.objective;
     byId('goal-budget').value = detail.goal.tokenBudget || '';
     byId('goal-error').textContent = '';
     byId('goal-dialog').showModal();
   };
   byId('cancel-goal').onclick = () => {
-    editingThread = null;
+    editor = null;
     byId('goal-dialog').close();
   };
   byId('goal-form').onsubmit = async (event) => {
     event.preventDefault();
+    const session = editor, save = byId('goal-form').querySelector('button:not([type="button"])');
+    if (!session || session.generation !== getGeneration() || save.disabled) return;
+    const objective = byId('goal-text').value, budget = byId('goal-budget').value;
+    const current = () => session === editor && byId('goal-dialog').open &&
+      session.generation === getGeneration() && byId('goal-text').value === objective &&
+      byId('goal-budget').value === budget;
+    save.disabled = true;
+    byId('goal-error').textContent = '';
     try {
-      await goalAction('edit', {
-        objective: byId('goal-text').value,
-        ...(byId('goal-budget').value ? { tokenBudget: Number(byId('goal-budget').value) } : {})
+      const saved = await goalAction('edit', {
+        objective,
+        ...(budget ? { tokenBudget: Number(budget) } : {})
       });
-      editingThread = null;
+      if (!saved || !current()) return;
+      editor = null;
       byId('goal-dialog').close();
     } catch (error) {
-      byId('goal-error').textContent = error.message;
+      if (current()) byId('goal-error').textContent = error.message;
+    } finally {
+      if (editor === session) save.disabled = false;
     }
   };
   const closeChatMenu = () => {

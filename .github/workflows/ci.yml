@@ -59,6 +59,9 @@ jobs:
       - run: node scripts/child-stream-browser-check.mjs --webkit
       - run: node scripts/queue-browser-check.mjs --webkit
       - run: node scripts/queue-receipt-browser-check.mjs
+      - run: node scripts/create-receipt-browser-check.mjs
+      - run: node scripts/schedule-receipt-browser-check.mjs
+      - run: node scripts/goal-receipt-browser-check.mjs
       - run: node scripts/composer-receipt-browser-check.mjs
       - run: node scripts/composer-reload-browser-check.mjs
       - run: node scripts/composer-prepare-browser-check.mjs

@@ -46,6 +46,9 @@ node scripts/draft-browser-check.mjs --webkit
 node scripts/live-draft-browser-check.mjs --webkit
 node scripts/approval-browser-check.mjs --webkit
 node scripts/history-browser-check.mjs --webkit
+node scripts/create-receipt-browser-check.mjs
+node scripts/schedule-receipt-browser-check.mjs
+node scripts/goal-receipt-browser-check.mjs
 node scripts/plan-browser-check.mjs --webkit
 node scripts/live-ui-browser-check.mjs --webkit
 node scripts/child-stream-browser-check.mjs --webkit

@@ -23,6 +23,8 @@ Already using the PowerShell/source-managed version? Keep the existing installat
 
 ## On your phone
 
+If the connection drops while starting a chat, saving a schedule or changing a goal, check whether the change appears first. To retry, keep the same tab open and submit the same details again. The page reuses the original request ID so the PC can return a saved result. Reloading, signing out or changing the details can start a new request. If delivery remains uncertain, check the original chat or schedule before trying a different action.
+
 Open the saved private link and choose a conversation. **Send** starts a response; **Queue** adds the next instruction; **Steer** changes a running response when available; **Stop** interrupts it. Questions and approvals appear in the same view. VS Code remains your main editor.
 
 Use **Model & reasoning** beside the message box to choose a model and its supported reasoning effort. The list comes from Codex. Apply changes for new responses; current work keeps running, and existing queued messages keep their saved settings. Plan mode stays selected when you change models.
