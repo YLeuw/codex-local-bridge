@@ -35,6 +35,7 @@ export class LiveState {
     for(const [id,item]of this.items)if(item.bridgeRecoveredTurn&&nativeTurns.has(item.bridgeRecoveredTurn)&&(this.revisions.get(id)||0)<=revision){this.items.delete(id);this.revisions.delete(id);}
     for (const entry of entries) {
       let item = entry.item || entry;
+      if(entry.turnId&&!item.bridgeTurnId)item={...item,bridgeTurnId:entry.turnId};
       if(this.aliases.has(item.id))item={...item,id:this.aliases.get(item.id)};
       if(item.bridgeLegacyId&&(this.revisions.get(item.bridgeLegacyId)||0)<=revision)this.aliases.set(item.bridgeLegacyId,item.id);
       if(item.bridgeRecoveredTurn&&newer.has(item.bridgeRecoveredTurn))continue;
@@ -92,7 +93,7 @@ export class LiveState {
       item = { ...current, aggregatedOutput:bounded((current.aggregatedOutput || '') + (p.delta || '')) };
     }
     if (!item?.id) return false;
-    if(p.turnId&&nativeTools.has(item.type))item={...item,bridgeTurnId:p.turnId};
+    if(p.turnId&&(nativeTools.has(item.type)||['userMessage','agentMessage','plan'].includes(item.type)))item={...item,bridgeTurnId:p.turnId};
     this.items.set(item.id,item); this.revisions.set(item.id,revision); return true;
   }
 }

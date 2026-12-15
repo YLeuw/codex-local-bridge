@@ -16,6 +16,7 @@ Runs on **Windows 10/11 x64**. Open it in your phone's browser through a private
 
 - Watch conversations, commands, and results as they arrive.
 - Send follow-ups, change queued messages, or stop work.
+- Copy your messages, Codex replies, or individual code blocks. For a shortened message, tap **Show full message** before copying if your browser requires it.
 - Answer Codex's questions and approval requests from your phone.
 - Send photos, use Plan mode, schedule messages, and manage goals.
 

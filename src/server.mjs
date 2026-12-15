@@ -6,7 +6,7 @@ import {uploadImage,imageLimit,configureUploadStorage,readUploadedImage} from '.
 import {UploadLifecycle} from './upload-lifecycle.mjs';
 import { ROOT, RUNTIME, loadConfig, secrets, readCredential, delay } from './config.mjs';
 import { connectBackend } from './backend.mjs';
-import { BridgeService, checkId, limitOutput } from './service.mjs';
+import { BridgeService, checkId, limitOutput, messageTextRoute } from './service.mjs';
 import {nativeModels} from './model-settings.mjs';
 import {permissionSnapshot,updatePermissions} from './permission-settings.mjs';
 import { HttpError, Journal } from './journal.mjs';
@@ -365,6 +365,8 @@ async function dispatchAction(req, method, url, getBody) {
     const b=await getBody();
     return journal.run(b.requestId,'permissions:'+permissionsRoute[1],b,()=>updatePermissions(service,permissionsRoute[1],b),clientSurface(req));
   }
+  const messageText = messageTextRoute(service, method, url);
+  if (messageText) return messageText;
   const tool = /^\/api\/threads\/([a-zA-Z0-9_-]+)\/tools\/(saved-row-\d+)$/.exec(url.pathname);
   if (tool && method === 'GET') {
     const details = await service.toolDetails(tool[1],tool[2]);

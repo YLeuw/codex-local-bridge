@@ -12,6 +12,17 @@ try{
   page.on('pageerror',error=>errors.push(error.message));
   const thread={id:'fixture',name:'History fixture',cwd:'fixture'},latest={id:'latest',type:'agentMessage',text:'Latest saved message'};
   let extraItems=[];
+  const fullReads=[];
+  const answer=turn=>'<send_user_message_question_reply>[{"question":"Continue?","answer":"'+turn+'"}]</send_user_message_question_reply>';
+  // Capture what the browser would place on the clipboard without touching
+  // the developer's clipboard or granting a browser-wide permission.
+  await page.addInitScript(()=>{
+    window.fixtureCopies=[];
+    document.execCommand=()=>false;
+    Object.defineProperty(navigator,'clipboard',{value:{
+      async writeText(value){window.fixtureCopies.push(value);}
+    }});
+  });
   const detail=()=>({thread,controlled:true,activeTurn:{id:'running'},goal:null,items:[...extraItems,{item:latest}],approvals:[],turns:[],queue:{data:[]},nextCursor:'first',historyView:'full'});
   const push=()=>send({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',detail:detail()}}});
   await page.route(origin+'/**',async route=>{
@@ -30,7 +41,11 @@ try{
       if (typeof frame.path === 'string' && frame.path.endsWith('/composer-attempts') && !frame.body) return send({id:frame.id,result:{intents:[]}});
       if(frame.subscribe!==undefined){if(frame.subscribe)push();return send({id:frame.id,result:{threadId:frame.subscribe}});}
       const url=new URL(frame.path,origin);let result;
-      if(url.pathname==='/api/threads/fixture/history'){
+      if(url.pathname==='/api/threads/fixture/messages/long-user/text'){
+        const turnId=url.searchParams.get('turnId');
+        fullReads.push(turnId);
+        result={threadId:'fixture',turnId,itemId:'long-user',role:'user',text:answer(turnId)};
+      }else if(url.pathname==='/api/threads/fixture/history'){
         const cursor=url.searchParams.get('cursor');history.push(cursor);
         if(cursor==='first'){
           await send({event:{method:'item/completed',streamId:'fixture',revision:++revision,params:{threadId:'fixture',turnId:'running',item:{id:'live-new',type:'agentMessage',text:'Concurrent new output'}}}});
@@ -56,6 +71,21 @@ try{
   extraItems=[{item:{...agent('native-agent').item,bridgeLegacyId:'item-51'}},{item:{...user('bridge-user-stable').item,bridgeIdentity:true}}];await push();
   await page.waitForFunction(()=>[...document.querySelectorAll('.message.user .body')].filter(node=>node.textContent==='Identity fixture prompt').length===1);
   assert.equal(await page.getByText('Identity fixture reply',{exact:true}).count(),1);
+  const preview=turnId=>({turnId,item:{id:'long-user',type:'userMessage',content:[{type:'text',text:'Question\n[…display shortened…]\nAnswer'}]}});
+  const fenced={turnId:'answer-turn',item:{id:'code-answer',type:'agentMessage',text:'Example\n~~~js\n  const n = 2;\n~~~'}};
+  extraItems=[fenced,preview('first-turn')];await push();
+  const prompt=page.locator('[data-item="long-user"]'),reply=page.locator('[data-item="code-answer"]');
+  await prompt.locator('.message-full-text').tap({timeout:5000});
+  await page.waitForFunction(()=>document.querySelector('[data-item="long-user"] .body')?.textContent==='Continue?\n\nAnswer: first-turn',null,{timeout:4000});
+  await prompt.getByLabel('Copy message').tap();
+  await reply.getByLabel('Copy message').tap();
+  await reply.locator('.message-code-copy').tap();
+  assert.deepEqual(await page.evaluate(()=>window.fixtureCopies),['Continue?\n\nAnswer: first-turn',fenced.item.text,'  const n = 2;\n']);
+  extraItems=[fenced,preview('second-turn')];await push();
+  await prompt.locator('.message-full-text').tap({timeout:4000});
+  await page.waitForFunction(()=>document.querySelector('[data-item="long-user"] .body')?.textContent==='Continue?\n\nAnswer: second-turn',null,{timeout:4000});
+  assert.deepEqual(fullReads,['first-turn','second-turn']);
+  console.log('PASS Touch copy keeps question text readable, preserves code indentation and invalidates expanded text when the turn changes.');
   extraItems=[agent('recovery-final'),{item:{id:'old-native-command',type:'commandExecution',bridgeTurnId:'completed-turn',command:'echo recovered',aggregatedOutput:'Native output',status:'completed'}},agent('recovery-before')];await push();
   await page.locator('[data-item="old-native-command"]').waitFor();
   extraItems=[agent('recovery-final'),{item:{id:'saved-row-9',type:'savedToolCall',bridgeRecoveredTurn:'completed-turn',toolTitle:'Shell',commandPreview:'echo recovered',outputPreview:'Recovered command output',status:'Finished'}},agent('recovery-before')];

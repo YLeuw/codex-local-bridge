@@ -1,0 +1,118 @@
+.message-has-actions {
+  position: relative;
+}
+.message-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 32px;
+  width: max-content;
+  max-width: 100%;
+  margin-top: 4px;
+  color: var(--muted, #adb5a9);
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+.message-actions[data-role='user'] {
+  margin-left: auto;
+}
+.message-has-actions:hover > .message-actions,
+.message-has-actions:focus-within > .message-actions,
+.message-actions:has(details[open]) {
+  opacity: 1;
+}
+.message-action {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.message-action:hover {
+  background: #ffffff0b;
+}
+.message-action:focus-visible {
+  outline: 2px solid var(--accent, #c6e5ad);
+  outline-offset: -2px;
+}
+.message-action:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.message-action-menu {
+  position: relative;
+}
+.message-action-menu > summary {
+  list-style: none;
+  user-select: none;
+}
+.message-action-menu > summary::-webkit-details-marker {
+  display: none;
+}
+.message-action-menu-panel {
+  position: absolute;
+  z-index: 12;
+  left: 0;
+  bottom: calc(100% + 4px);
+  min-width: 190px;
+  max-width: min(280px, 75vw);
+  padding: 6px;
+  border: 1px solid var(--line, #394039);
+  border-radius: 10px;
+  background: #202820;
+  box-shadow: 0 6px 24px #0005;
+  color: var(--text, #e6ebe4);
+}
+.message-action-menu-panel > .message-action {
+  justify-content: flex-start;
+  width: 100%;
+  padding: 8px;
+}
+.message-action-reason {
+  margin: 2px 8px 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--muted, #adb5a9);
+}
+.message-actions-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (hover: none), (pointer: coarse) {
+  .message-actions {
+    min-height: 44px;
+    opacity: 1;
+    gap: 0;
+  }
+  .message-action {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .message-actions {
+    transition: none;
+  }
+}
+
+.message-action[data-copy-state='copied'] {
+  color: var(--accent, #c6e5ad);
+}
