@@ -84,6 +84,7 @@ export class BridgeService extends EventEmitter {
     config,
     {
       savedQuestions = new SavedQuestions(),
+      previousService,
       requestScope = crypto.randomUUID(),
       queueIdleMs = 60000,
       editorQueue,
@@ -131,13 +132,25 @@ export class BridgeService extends EventEmitter {
     this.queues.on('event', (event) => this.emit('event', event));
     this.settings = new Map();
     this.mediaItems = new Map();
-    this.requests = new RequestLifecycle({
+    const requestPorts = {
       rpc,
       savedQuestions,
       requestScope,
       read: (id) => this.read(id),
       send: (id, input) => this.send(id, input)
-    });
+    };
+    if (
+      rpc.hub &&
+      previousService?.rpc.hub === rpc.hub &&
+      !previousService.disposed &&
+      !previousService.requestsTransferred
+    ) {
+      this.requests = previousService.requests;
+      this.requests.rebind(requestPorts);
+      previousService.requestsTransferred = true;
+    } else {
+      this.requests = new RequestLifecycle(requestPorts);
+    }
     this.requests.on('event', (event) => this.emit('event', event));
     this.active = new Map();
     this.completedTurnEvidence = new Map();
@@ -1298,7 +1311,7 @@ export class BridgeService extends EventEmitter {
     for (const [event, listener] of this.rpcListeners) this.rpc.off(event, listener);
     this.rpcListeners = [];
     this.recentCreations.clear();
-    this.requests.dispose();
+    if (!this.requestsTransferred) this.requests.dispose();
     this.queues.dispose();
     this.removeAllListeners();
   }
@@ -1781,6 +1794,8 @@ export class BridgeService extends EventEmitter {
   }
 
   answer(id, body) {
+    if (this.disposed || this.requestsTransferred)
+      return Promise.reject(new HttpError(503, 'Connection changed. Refresh the question.'));
     return this.requests.answer(id, body);
   }
 }
