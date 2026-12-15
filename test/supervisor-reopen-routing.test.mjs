@@ -9,6 +9,7 @@ import { parse } from 'acorn';
 import { prepareSupervisorRequest } from '../scripts/chat-supervisor.mjs';
 import { StorageCipher, readProtectedFile, isProtected } from '../src/protected-storage.mjs';
 import { Journal, HttpError } from '../src/journal.mjs';
+import { messageTextRoute } from '../src/service.mjs';
 import { createBrowserBoundary, createBridgeServer } from '../src/http-server.mjs';
 
 const parent = 'synthetic_main',
@@ -100,6 +101,8 @@ async function route(t) {
     maintenance,
     lifecycleMaintenance: false,
     HttpError,
+    messageTextRoute,
+    service: {},
     journal,
     requireBackend: () => {},
     supervisor: {
