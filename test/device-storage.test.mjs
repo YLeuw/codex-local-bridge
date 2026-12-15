@@ -184,6 +184,86 @@ test('revoked or missing original local maintenance keys are never replaced or s
   await assert.rejects(fs.access(path.join(f.runtime, 'local-action-key.pem')));
 });
 
+test('a later protected checkpoint prevents restore across missing deliveries and revocation', async (t) => {
+  const f = await fixture(t);
+  const backup = async () => {
+    const saved = await createStateBackup(f.runtime, { version: 'fixture', cipher: f.cipher });
+    return path.join(f.runtime, 'backups', saved.backupId);
+  };
+  await action(f);
+  const old = await backup();
+  const journal = new Journal(path.join(f.runtime, 'receipts.jsonl'), {
+    cipher: f.cipher,
+    autoCompact: false
+  });
+  const send = 'send:fixture',
+    accepted = 'protected_completed_1',
+    lost = 'protected_uncertain_1';
+  await journal.run(accepted, send, {}, async () => ({ status: 'queued' }));
+  await assert.rejects(
+    journal.run(lost, send, {}, async () => {
+      throw Error('unknown outcome');
+    })
+  );
+  const held = Promise.withResolvers(),
+    entered = Promise.withResolvers();
+  const inFlight = journal.run('pending_request_01', send, {}, async () => {
+    entered.resolve();
+    await held.promise;
+    return { status: 'queued' };
+  });
+  await entered.promise;
+  let whilePending;
+  try {
+    whilePending = await backup();
+  } finally {
+    held.resolve();
+    await inFlight;
+  }
+  const beforeRevoke = await backup();
+  localOperator(f, 'revoke', f.authority.list()[0].id);
+  const checkpointBackup = await backup();
+  const destination = path.join(f.runtime, 'guarded');
+  const restore = (source, checkpoint) =>
+    restoreStateBackup(source, destination, f.publicKey, {
+      cipher: f.cipher,
+      checkpointBackup: checkpoint
+    });
+  await assert.rejects(restore(old, beforeRevoke), /receipt checkpoint/i);
+  await assert.rejects(restore(beforeRevoke, checkpointBackup), /device checkpoint/i);
+  await assert.rejects(fs.access(destination), { code: 'ENOENT' });
+  await journal.compact();
+  await journal.run('additional_request_01', send, {}, async () => ({ status: 'queued' }));
+  const current = await backup();
+  await verifyStateBackup(current, f.publicKey, {
+    cipher: f.cipher,
+    checkpointBackup: whilePending
+  });
+  const result = await restore(current, checkpointBackup);
+  assert.equal(result.reviewRequired, true);
+  await fs.access(path.join(destination, 'restore-review.json'));
+  const restored = new Journal(path.join(destination, 'receipts.jsonl'), {
+    cipher: f.cipher,
+    autoCompact: false
+  });
+  let executions = 0;
+  assert.deepEqual(await restored.run(accepted, send, {}, async () => executions++), {
+    status: 'queued'
+  });
+  await assert.rejects(
+    restored.run(lost, send, {}, async () => executions++),
+    { code: 'delivery_unknown' }
+  );
+  assert.equal(executions, 0);
+  const authority = new DeviceAttribution({
+    runtime: destination,
+    cipher: f.cipher,
+    signingKey: f.signingKey,
+    origin
+  });
+  assert.equal(authority.list()[0].status, 'revoked');
+});
+
 test('a retained device audit refuses a signed backup predating revocation before restore creates files', async (t) => {
   const f = await fixture(t);
   await action(f);

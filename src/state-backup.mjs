@@ -301,7 +301,66 @@ export async function pruneAutomaticBackups(runtime, trustedPublicKey, keep = 3,
 export async function verifyStateBackup(
   backup,
   trustedPublicKey,
-  { cipher, scheduleCheckpoint, deviceCheckpoint } = {}
+  { cipher, scheduleCheckpoint, deviceCheckpoint, checkpointBackup } = {}
+) {
+  let retained;
+  if (checkpointBackup !== undefined) {
+    if (
+      typeof checkpointBackup !== 'string' ||
+      !checkpointBackup.trim() ||
+      (await fs.realpath(checkpointBackup)) === (await fs.realpath(backup))
+    )
+      throw Error('Use an independently retained checkpoint backup.');
+    retained = await verifySnapshot(checkpointBackup, trustedPublicKey, { cipher });
+  }
+  const { manifest } = await verifySnapshot(backup, trustedPublicKey, {
+    cipher,
+    scheduleCheckpoint,
+    deviceCheckpoint,
+    retained
+  });
+  return manifest;
+}
+
+function requireReceiptPrefix(previous, current) {
+  // Compaction replaces encrypted frames, but preserves the first-seen
+  // identity order and the latest decision for each request.
+  const rows = current.values();
+  for (const prior of previous.values()) {
+    const next = rows.next().value;
+    if (
+      next?.id === prior.id &&
+      next.fingerprint === prior.fingerprint &&
+      next.operation === prior.operation
+    ) {
+      if (canonical(next) === canonical(prior)) continue;
+      if (
+        prior.state === 'pending' &&
+        prior.requestedAt &&
+        next.requestedAt === prior.requestedAt &&
+        canonical(prior.client) === canonical(next.client) &&
+        ['complete', 'uncertain'].includes(next.state)
+      )
+        continue;
+      // A definitive pre-dispatch refusal can later be retried under the
+      // same intent. Its reconciliation record must survive that retry.
+      if (
+        prior.state === 'rejected' &&
+        prior.reconciliation &&
+        canonical(prior.reconciliation) === canonical(next.reconciliation)
+      )
+        continue;
+    }
+    throw Error(
+      'Backup conflicts with the retained receipt checkpoint. Reconcile delivery before restoring.'
+    );
+  }
+}
+
+async function verifySnapshot(
+  backup,
+  trustedPublicKey,
+  { cipher, scheduleCheckpoint, deviceCheckpoint, retained }
 ) {
   backup = await fs.realpath(backup);
   if ((await regular(path.join(backup, 'manifest.json'))).size > 16 * 1024 * 1024)
@@ -387,9 +446,14 @@ export async function verifyStateBackup(
           throw Error('Protected backup contains a plaintext downgrade.');
       }
   }
-  readReceiptFile(path.join(backup, 'receipts.jsonl'), {
+  const { entries: receipts } = readReceiptFile(path.join(backup, 'receipts.jsonl'), {
     cipher: manifest.protection ? cipher : undefined
   });
+  if (retained) {
+    if (retained.manifest.protection && !manifest.protection)
+      throw Error('Backup predates the protected checkpoint. Refusing a storage downgrade.');
+    requireReceiptPrefix(retained.receipts, receipts);
+  }
   if (manifest.files.some((entry) => entry.name === 'composer-intents.cbe'))
     readComposerIntents(path.join(backup, 'composer-intents.cbe'), { cipher });
   const schedules = new ScheduleStore(
@@ -400,6 +464,13 @@ export async function verifyStateBackup(
   schedules.read();
   if (schedules.publicKey !== publicKey)
     throw Error('Backup schedule signatures do not match its trusted identity.');
+  const { sequence, hash } = schedules.events.at(-1);
+  const scheduleHead = { sequence, hash };
+  if (
+    retained &&
+    schedules.events[retained.scheduleHead.sequence - 1]?.hash !== retained.scheduleHead.hash
+  )
+    throw Error('Backup does not contain the retained schedule checkpoint.');
   // Both histories are signed. Require the externally retained head to be
   // an ancestor, since a valid older backup can omit later actions.
   if (scheduleCheckpoint !== undefined) {
@@ -412,7 +483,7 @@ export async function verifyStateBackup(
       manifest.files.some((entry) => entry.name === name)
     );
   let deviceRegistry;
-  if (!hasDeviceState && deviceCheckpoint !== undefined)
+  if (!hasDeviceState && (deviceCheckpoint !== undefined || retained?.deviceHead))
     throw Error('Backup lacks the device history required by the retained checkpoint.');
   if (hasDeviceState) {
     if (
@@ -436,6 +507,13 @@ export async function verifyStateBackup(
         head: { sequence: entries.length, hash: entries.at(-1)?.hash ?? null }
       },
       verified = verifyDeviceAudit(audit, key);
+    if (
+      retained?.deviceHead?.sequence > 0 &&
+      entries[retained.deviceHead.sequence - 1]?.hash !== retained.deviceHead.hash
+    )
+      throw Error(
+        'Backup does not contain the retained device checkpoint. Check later revocations.'
+      );
     if (deviceCheckpoint !== undefined) {
       const { head } = verifyDeviceAudit(deviceCheckpoint, key);
       if (head.sequence > 0 && entries[head.sequence - 1]?.hash !== head.hash)
@@ -512,7 +590,7 @@ export async function verifyStateBackup(
         throw Error('Original backup data differs.');
     }
   }
-  return manifest;
+  return { manifest, receipts, scheduleHead, deviceHead: deviceRegistry?.head };
 }
 
 // Restores into a new, empty destination only. The guard is written first and
@@ -521,12 +599,13 @@ export async function restoreStateBackup(
   backup,
   destination,
   trustedPublicKey,
-  { cipher, scheduleCheckpoint, deviceCheckpoint } = {}
+  { cipher, scheduleCheckpoint, deviceCheckpoint, checkpointBackup } = {}
 ) {
   const manifest = await verifyStateBackup(backup, trustedPublicKey, {
     cipher,
     scheduleCheckpoint,
-    deviceCheckpoint
+    deviceCheckpoint,
+    checkpointBackup
   });
   if (manifest.protection) cipher ||= loadStorageCipher(backup);
   destination = path.resolve(destination);

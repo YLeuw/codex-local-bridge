@@ -20,6 +20,81 @@ async function fixture(t){
   return{root,runtime,journal,storage,photo};
 }
 
+test('maintenance CLI enforces checkpoint history on verify and restore, including later schedules', async (t) => {
+  const f = await fixture(t),
+    keyFile = path.join(f.root, 'trusted.pem');
+  fs.writeFileSync(keyFile, f.storage.publicKey);
+  const snapshot = async () =>
+    path.join(
+      f.runtime,
+      'backups',
+      (await createStateBackup(f.runtime, { version: 'fixture' })).backupId
+    );
+  const before = await snapshot(),
+    destination = path.join(f.root, 'guarded');
+  f.storage.write({ jobs: [] }, { kind: 'later' });
+  const after = await snapshot();
+  const run = (action, source, checkpoint) =>
+    execFileSync(
+      process.execPath,
+      [
+        'scripts/state-maintenance.mjs',
+        action,
+        '--backup',
+        source,
+        '--trusted-key',
+        keyFile,
+        '--checkpoint-backup',
+        checkpoint,
+        ...(action === 'restore' ? ['--destination', destination] : [])
+      ],
+      { encoding: 'utf8', stdio: 'pipe', windowsHide: true }
+    );
+  for (const action of ['verify', 'restore'])
+    assert.throws(
+      () => run(action, before, after),
+      (error) => error.status === 1 && /schedule checkpoint/i.test(error.stderr)
+    );
+  assert.equal(fs.existsSync(destination), false);
+  assert.throws(
+    () => run('verify', after, after),
+    (error) => error.status === 1 && /independently retained/i.test(error.stderr)
+  );
+  assert.equal(JSON.parse(run('verify', after, before)).verified, true);
+  assert.equal(JSON.parse(run('restore', after, before)).reviewRequired, true);
+  assert.equal(fs.existsSync(path.join(destination, 'restore-review.json')), true);
+});
+
+test('backup checkpoints reject a signed receipt fork, reordered identities and a corrupt witness', async (t) => {
+  const f = await fixture(t),
+    key = f.storage.publicKey,
+    file = path.join(f.runtime, 'receipts.jsonl');
+  const snapshot = async () =>
+    path.join(
+      f.runtime,
+      'backups',
+      (await createStateBackup(f.runtime, { version: 'fixture' })).backupId
+    );
+  const initial = await snapshot();
+  await f.journal.run('known_request_5678', 'send:fixture', {}, async () => ({ status: 'queued' }));
+  await f.journal.compact();
+  const checkpointBackup = await snapshot();
+  const check = (source) => verifyStateBackup(source, key, { checkpointBackup });
+  await assert.rejects(check(initial), /receipt checkpoint/i);
+  const rows = fs.readFileSync(file, 'utf8').trimEnd().split('\n');
+  fs.writeFileSync(file, rows.slice().reverse().join('\n') + '\n');
+  await assert.rejects(check(await snapshot()), /receipt checkpoint/i);
+  const entry = JSON.parse(rows[1]);
+  entry.result = { status: 'different' };
+  fs.writeFileSync(file, rows[0] + '\n' + JSON.stringify(entry) + '\n');
+  await assert.rejects(check(await snapshot()), /receipt checkpoint/i);
+  fs.writeFileSync(file, rows.join('\n') + '\n');
+  const valid = await snapshot();
+  await check(valid);
+  fs.appendFileSync(path.join(checkpointBackup, 'receipts.jsonl'), 'damaged');
+  await assert.rejects(check(valid), /integrity/i);
+});
+
 test('restore checks the supplied schedule history before creating a destination',async t=>{
   const f=await fixture(t),key=f.storage.publicKey,earlier=f.storage.export();
   const saved=await createStateBackup(f.runtime,{version:'fixture'});
