@@ -159,7 +159,10 @@ test(
         if (message.id === undefined) return;
         backendCalls.push(message.method);
         let result = {};
-        if (message.method === 'thread/read')
+        if (message.method === 'account/read')
+          result = { requiresOpenaiAuth:true, account:{type:'chatgpt',email:null,planType:'plus'},
+            userId:'fixture-user', workspaceRouting:{chatgptAccountId:'fixture-workspace'} };
+        else if (message.method === 'thread/read')
           result = {
             thread: {
               id: message.params.threadId === 'fixture_photo' ? 'fixture_photo' : 'fixture_thread',

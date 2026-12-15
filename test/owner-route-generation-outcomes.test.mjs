@@ -105,3 +105,176 @@ test('a displaced owner can confirm its original scoped answer without sending i
   assert.equal(f.service.approvalViews('target').length, 0, 'original-owner resolution must remove the original question');
   assert.deepEqual(await answering, { value: { status: 'answered' } });
 });
+
+for (const mode of ['start', 'steer', 'queue']) {
+  test(mode + ' cannot cross an account switch while a chat is attaching', async t => {
+    const f = await fixture(t);
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    let userId = 'original';
+    const writes = [];
+    f.fallback.request = async (method, params) => {
+      if (method === 'account/read') {
+        assert.deepEqual(params, {refreshToken:false});
+        return {requiresOpenaiAuth:true,account:{type:'chatgpt'}, userId, workspaceRouting:{chatgptAccountId:'shared'}};
+      }
+      writes.push(method);
+      return {turn:{id:'turn',status:'started'},turnId:'turn',queuedSubmission:{id:'row'}};
+    };
+    f.service.attach = async () => { entered.resolve(); await release.promise; };
+    f.service.activeTurn = async () => null;
+    const pending = f.service.send('target', {text:'synthetic',mode,expectedTurnId:'turn'});
+    await entered.promise;
+    userId = 'replacement';
+    f.fallback.emit('notification',{method:'account/updated',params:{authMode:'chatgpt'}});
+    release.resolve();
+    await assert.rejects(pending, {code:'account_changed'});
+    assert.deepEqual(writes, []);
+  });
+}
+
+test('a same-account refresh during the active turn read preserves one send, a workspace change refuses it', async t => {
+  const f = await fixture(t);
+  let workspace = 'original', reads = 0;
+  const writes = [];
+  f.fallback.request = async (method, params) => {
+    if (method === 'account/read') {
+      reads++;
+      return {requiresOpenaiAuth:true,account:{type:'chatgpt',planType:String(reads)}, userId:'user',workspaceRouting:{chatgptAccountId:workspace}};
+    }
+    writes.push(method);
+    return {turn:{id:'turn',status:'started'}};
+  };
+  f.service.attach = async () => {};
+  let switchWorkspace = false;
+  f.service.activeTurn = async () => {
+    if (switchWorkspace) workspace = 'other';
+    f.fallback.emit('notification',{method:'account/updated',params:{authMode:'chatgpt'}});
+    return null;
+  };
+  await f.service.send('target',{text:'first',mode:'start'});
+  switchWorkspace = true;
+  await assert.rejects(f.service.send('target',{text:'second',mode:'start'}), {code:'account_changed'});
+  assert.deepEqual(writes,['turn/start']);
+  assert.equal(reads,3);
+});
+
+test('owner handoff after an idle read cannot start a turn on a replacement editor', {timeout:3000}, async t => {
+  const f = await fixture(t);
+  f.fallback.request = async () => ({requiresOpenaiAuth:true,account:{type:'chatgpt'},userId:'owner',workspaceRouting:{chatgptAccountId:'workspace'}});
+  f.service.attach = async () => {};
+  const deliveries = [];
+  f.service.activeTurn = async () => {
+    const ws = await f.connect('replacement',['target']);
+    ws.on('message', raw => {
+      const frame = JSON.parse(raw);
+      deliveries.push(frame.method);
+      ws.send(JSON.stringify({type:'reply',id:frame.id,result:{turn:{id:'turn',status:'started'}}}));
+    });
+    return null;
+  };
+  await assert.rejects(f.service.send('target',{text:'one',mode:'start'}),{code:'owner_changed'});
+  assert.deepEqual(deliveries,[]);
+});
+
+test('editor and fallback account updates invalidate only their own send authority', {timeout: 5000}, async t => {
+  const f = await fixture(t);
+  const a = await f.connect('editor-a',['a']);
+  const b = await f.connect('editor-b',['b']);
+  const writes = [], reads = [];
+  let workspace = 'first';
+  for (const [socket, name] of [[a,'a'],[b,'b']]) {
+    socket.on('message', raw => {
+      const frame = JSON.parse(raw);
+      const account = frame.method === 'account/read';
+      if (account) {
+        reads.push(name);
+        assert.deepEqual(frame.params,{refreshToken:false});
+      } else writes.push([name,frame.method]);
+      const result = account
+        ? {requiresOpenaiAuth:true,account:{type:'chatgpt'},userId:'shared-user',workspaceRouting:{chatgptAccountId:name === 'a' ? workspace : 'unchanged'}}
+        : {turn:{id:'started',status:'started'}};
+      socket.send(JSON.stringify({type:'reply',id:frame.id,result}));
+    });
+  }
+  const both = Promise.withResolvers(), release = Promise.withResolvers();
+  let arrived = 0;
+  f.service.attach = async () => { if (++arrived === 2) both.resolve(); await release.promise; };
+  f.service.activeTurn = async () => null;
+  const sends = Promise.allSettled(['a','b'].map(id => f.service.send(id,{mode:'start',text:'fixture'})));
+  await both.promise;
+  workspace = 'second';
+  f.fallback.emit('notification',{method:'account/updated',params:{}});
+  await f.native(a,{method:'account/updated',params:{authMode:'chatgpt'}});
+  release.resolve();
+  const [first,second] = await sends;
+  assert.equal(first.reason?.code,'account_changed');
+  assert.equal(second.value?.status,'started');
+  assert.deepEqual(writes,[['b','turn/start']]);
+  assert.deepEqual(reads.sort(),['a','a','b']);
+});
+
+test('a late identity read during a second account change cannot authorize an old send', async t => {
+  const f = await fixture(t);
+  const secondRead = Promise.withResolvers(), complete = Promise.withResolvers();
+  const stable = {requiresOpenaiAuth:true,account:{type:'chatgpt'},userId:'same',workspaceRouting:{chatgptAccountId:'same'}};
+  let reads = 0;
+  const writes = [];
+  f.fallback.request = async method => {
+    if (method !== 'account/read') { writes.push(method); return {}; }
+    if (++reads === 1) return stable;
+    secondRead.resolve();
+    return complete.promise;
+  };
+  const change = () => f.fallback.emit('notification',{method:'account/updated',params:{}});
+  f.service.attach = async () => {};
+  f.service.activeTurn = async () => { change(); return null; };
+  const result = f.service.send('target',{mode:'start',text:'fixture'});
+  await secondRead.promise;
+  change();
+  complete.resolve(stable);
+  await assert.rejects(result, {code:'account_changed'});
+  assert.deepEqual(writes,[]);
+});
+
+test('signed-out and unavailable account checks never send, expose upstream text or poison a later retry',async t=>{
+  const f=await fixture(t);
+  let reads=0;
+  const writes=[];
+  f.fallback.request=async method=>{
+    if(method==='account/read'){
+      if(++reads===1)throw Error('private upstream content');
+      if(reads===2)return {requiresOpenaiAuth:true,account:null};
+      return {account:{type:'apiKey'},requiresOpenaiAuth:true};
+    }
+    writes.push(method);
+    return {turn:{id:'turn',status:'started'}};
+  };
+  f.service.attach=async()=>{};
+  f.service.activeTurn=async()=>null;
+  const send=()=>f.service.send('target',{text:'fixture',mode:'start'});
+  await assert.rejects(send(), e=>e.code==='account_unavailable' && !e.message.includes('private upstream'));
+  await assert.rejects(send(), {code:'account_signed_out'});
+  assert.deepEqual(writes,[]);
+  await send();
+  assert.deepEqual(writes,['turn/start']);
+  f.service.activeTurn=async()=>{
+    f.fallback.emit('notification',{method:'account/updated',params:{authMode:'apikey'}});
+    return null;
+  };
+  await assert.rejects(send(), {code:'account_changed'});
+  assert.deepEqual(writes,['turn/start']);
+});
+
+test('a malformed account reply is not evidence that a provider permits anonymous sends', async t => {
+  const f = await fixture(t);
+  const writes = [];
+  f.fallback.request = async method => {
+    if (method === 'account/read') return {};
+    writes.push(method);
+    return {turn:{id:'turn',status:'started'}};
+  };
+  f.service.attach = async () => {};
+  f.service.activeTurn = async () => null;
+  await assert.rejects(f.service.send('target',{text:'fixture',mode:'start'}), {code:'account_unavailable'});
+  assert.deepEqual(writes,[]);
+});

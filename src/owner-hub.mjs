@@ -1,3 +1,4 @@
+import {DeliveryOwners} from './delivery-owners.mjs';
 import {EventEmitter} from 'node:events';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -75,6 +76,7 @@ export class OwnerHub extends EventEmitter {
     // Callback identities belong to their original engine, even after a route moves.
     // Only that scoped resolution may pass; former-owner state stays filtered.
     if(threadId&&this.routes.get(threadId)!==owner&&message.method!=='serverRequest/resolved')return;
+    if(message.method==='account/updated')this.emit('accountChanged',owner);
     let m=message;
     if(m.id!==undefined)m={...m,id:scoped(owner.id,m.id)};
     if(m.method==='serverRequest/resolved')m={...m,params:{...m.params,requestId:scoped(owner.id,m.params?.requestId)}};
@@ -115,8 +117,12 @@ export class OwnerHub extends EventEmitter {
 export class RoutedRpc extends EventEmitter {
   constructor(fallback,hub){
     super();this.fallback=fallback;this.hub=hub;this.bindings=[];
+    this.deliveryOwners=new DeliveryOwners();
+    const invalidate=owner=>this.deliveryOwners.invalidate(owner);
+    hub.on('accountChanged',invalidate);this.bindings.push(()=>hub.off('accountChanged',invalidate));
     for(const source of [fallback,hub])for(const event of ['notification','request']){
       const listener=m=>{
+        if(source===fallback && m.method==='account/updated')invalidate(fallback);
         const id=m.params?.threadId || m.params?.thread?.id;
         if(source===fallback && id && hub.routes.has(id))return;
         this.emit(event,m);
@@ -129,6 +135,13 @@ export class RoutedRpc extends EventEmitter {
   }
   get ready(){return this.fallback.ready;}
   get epoch(){return this.fallback.epoch;}
+  beginDelivery(id){
+    const owner=this.hub.routes.get(id), source=owner || this.fallback, epoch=this.epochFor(id);
+    const read=()=>owner
+      ? this.hub.request(owner,'account/read',{refreshToken:false},2500)
+      : this.fallback.request('account/read',{refreshToken:false},2500);
+    return this.deliveryOwners.begin(source,read,()=>this.bindings.length>0 && this.epochFor(id)===epoch);
+  }
   pendingRequests(){return this.hub.pendingRequests();}
   canRespond(id){const key=unscoped(id);return key?this.hub.owners.get(key[1])?.ws.readyState===WebSocket.OPEN:Boolean(this.fallback.ready);}
   epochFor(id){

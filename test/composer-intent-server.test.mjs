@@ -59,7 +59,10 @@ test(
         if (message.id === undefined) return;
         calls.push(message);
         let result = {};
-        if (message.method === 'thread/read')
+        if (message.method === 'account/read')
+          result = { requiresOpenaiAuth:true, account:{type:'chatgpt',email:null,planType:'plus'},
+            userId:'fixture-user', workspaceRouting:{chatgptAccountId:'fixture-workspace'} };
+        else if (message.method === 'thread/read')
           result = {
             thread: {
               id: thread,

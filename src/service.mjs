@@ -1203,21 +1203,26 @@ export class BridgeService extends EventEmitter {
     const queueIntentVersion = this.queueIntentVersions.get(id) || 0;
     if (typeof text !== 'string') checkText(text);
     if (text.trim() || !Array.isArray(attachments) || !attachments.length) checkText(text);
-    const input = await messageInput(text, attachments);
     if (!['auto', 'steer', 'start', 'queue'].includes(mode))
       throw new HttpError(400, 'Invalid delivery mode.');
+    const dispatch = this.rpc.beginDelivery
+      ? await this.rpc.beginDelivery(id)
+      : (operation) => operation();
+    const input = await messageInput(text, attachments);
     if (mode === 'queue') {
       if (
         this.config.nativeQueueAdmission === true &&
         typeof this.editorHosts?.admitQueue === 'function'
       ) {
         try {
-          const result = await this.editorHosts.admitQueue({
-            threadId: id,
-            id: requestId,
-            text,
-            attachments
-          });
+          const result = await dispatch(() =>
+            this.editorHosts.admitQueue({
+              threadId: id,
+              id: requestId,
+              text,
+              attachments
+            })
+          );
           this.acceptedQueueThreads.add(id);
           if (
             !this.pausedQueues.has(id) ||
@@ -1240,15 +1245,17 @@ export class BridgeService extends EventEmitter {
       }
       // Explicit phone input may start a fallback; merely viewing never does.
       try {
-        await this.attach(id);
+        await dispatch(() => this.attach(id));
       } catch (error) {
         if (error.code !== 'other_owner') throw error;
       }
-      const result = await this.rpc.request('thread/queue/add', {
-        threadId: id,
-        input,
-        clientUserMessageId: requestId
-      });
+      const result = await dispatch(() =>
+        this.rpc.request('thread/queue/add', {
+          threadId: id,
+          input,
+          clientUserMessageId: requestId
+        })
+      );
       this.acceptedQueueThreads.add(id);
       this.emit('event', { method: 'bridge/queueChanged', params: { threadId: id } });
       // Queue is accepted before attempting activation. A stopped or unloaded
@@ -1267,7 +1274,7 @@ export class BridgeService extends EventEmitter {
         this.editorHosts?.observeServerQueue?.(id).catch(() => {});
       return { threadId: id, queuedId: result.queuedSubmission.id, status: 'queued' };
     }
-    await this.attach(id);
+    await dispatch(() => this.attach(id));
     // The engine atomically checks expectedTurnId, including a turn switch in flight.
     const current =
       mode === 'steer' && expectedTurnId
@@ -1282,21 +1289,25 @@ export class BridgeService extends EventEmitter {
           'The active response changed. Refresh before sending this instruction.',
           'turn_changed'
         );
-      const result = await this.rpc.request('turn/steer', {
-        threadId: id,
-        expectedTurnId: current.id,
-        input,
-        clientUserMessageId: requestId
-      });
+      const result = await dispatch(() =>
+        this.rpc.request('turn/steer', {
+          threadId: id,
+          expectedTurnId: current.id,
+          input,
+          clientUserMessageId: requestId
+        })
+      );
       return { threadId: id, turnId: result.turnId, status: 'steered' };
     }
     if (current) throw new HttpError(409, 'This chat is already running. Choose Steer or Queue.');
-    const result = await this.rpc.request('turn/start', {
-      threadId: id,
-      input,
-      clientUserMessageId: requestId,
-      ...(collaborationMode ? { collaborationMode } : {})
-    });
+    const result = await dispatch(() =>
+      this.rpc.request('turn/start', {
+        threadId: id,
+        input,
+        clientUserMessageId: requestId,
+        ...(collaborationMode ? { collaborationMode } : {})
+      })
+    );
     return { threadId: id, turnId: result.turn.id, status: result.turn.status };
   }
 
