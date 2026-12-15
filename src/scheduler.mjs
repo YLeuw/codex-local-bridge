@@ -8,6 +8,10 @@ import { checkId, checkText } from './service.mjs';
 export const DEFAULT_TIME_ZONE = 'Europe/Amsterdam';
 const STEER_GRACE_MS = 60000;
 const copy = value => structuredClone(value);
+function listedJob(job) {
+  const { ownerDigest, ...visible } = job;
+  return copy(visible);
+}
 export const deliveryId = id => `scheduled_${id}`;
 
 export function scheduleTime(local, zone = DEFAULT_TIME_ZONE, now = Date.now(), {immediate=false} = {}) {
@@ -70,7 +74,7 @@ export class MessageScheduler extends EventEmitter {
         const ap = a.status === 'scheduled' || a.status === 'dispatching';
         const bp = b.status === 'scheduled' || b.status === 'dispatching';
         return ap !== bp ? (ap ? -1 : 1) : ap ? a.dueAt.localeCompare(b.dueAt) : b.createdAt.localeCompare(a.createdAt);
-      }).map(j => ({ ...copy(j), waitingForPc: j.status === 'scheduled' && Date.parse(j.dueAt) <= this.now() && !this.ready(j), waitingForEditor:Boolean(this.prepare&&j.status==='scheduled'&&Date.parse(j.dueAt)<=this.now()&&!this.prepared.has(j.id)) }));
+      }).map(j => ({ ...listedJob(j), waitingForPc: j.status === 'scheduled' && Date.parse(j.dueAt) <= this.now() && !this.ready(j), waitingForEditor:Boolean(this.prepare&&j.status==='scheduled'&&Date.parse(j.dueAt)<=this.now()&&!this.prepared.has(j.id)) }));
   }
 
   get(id) {
@@ -90,10 +94,10 @@ export class MessageScheduler extends EventEmitter {
     };
   }
 
-  create(input,context) {
+  create(input,context,ownerDigest) {
     if ([...this.jobs.values()].filter(j => ['scheduled','dispatching'].includes(j.status)).length >= 100) throw new HttpError(409, 'There are already 100 pending messages. Cancel one before adding another.');
     const fields = this.fields(input);
-    const job = { id: crypto.randomUUID(), ...fields, status: 'scheduled', createdAt: new Date(this.now()).toISOString() };
+    const job = { id: crypto.randomUUID(), ...(ownerDigest ? {ownerDigest} : {}), ...fields, status: 'scheduled', createdAt: new Date(this.now()).toISOString() };
     this.jobs.set(job.id, job);
     try { this.save(context); } catch (e) { this.jobs.delete(job.id); throw e; }
     this.changed(job); return copy(job);

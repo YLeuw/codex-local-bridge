@@ -181,3 +181,17 @@ test('backend reconnection rechecks editor preparation and shutdown skips remain
   f.advance(120000);const ticking=stopped.tick();await entered;const before=starts;stopped.stop();finish();await ticking;
   assert.equal(starts,before);assert.equal(f.calls.length,1);
 });
+
+test('editing and restarting a schedule preserves the original server owner without exposing it in listings', async t => {
+  const f = fixture(t);
+  const owner = 'b'.repeat(64);
+  const job = f.scheduler.create(message({ownerDigest:'a'.repeat(64)}), undefined, owner);
+  f.scheduler.update(job.id, message({ownerDigest:'c'.repeat(64),text:'edited'}));
+  const recovered = new MessageScheduler(f.config);
+  assert.equal(Object.hasOwn(recovered.list()[0], 'ownerDigest'), false);
+  f.advance(61000);
+  await recovered.tick();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].ownerDigest, owner);
+  assert.equal(f.calls[0].text,'edited');
+});

@@ -321,6 +321,7 @@ test(
         cipher: null,
         key: 'untrusted',
         purpose: 'untrusted',
+        ownerDigest: 'a'.repeat(64),
         actor: { deviceId: 'forged_claim' }
       };
     const readsBefore = backendCalls.filter((m) => m === 'thread/read').length;
@@ -352,6 +353,7 @@ test(
     const list = await (await fetch(base + '/api/schedules', { headers })).json();
     assert.equal(list.data.length, 1);
     assert.equal(list.data[0].text, secret);
+    assert.equal(Object.hasOwn(list.data[0], 'ownerDigest'), false);
     const storageUsage = await (await fetch(base + '/api/storage', { headers })).json();
     assert.equal(typeof storageUsage.totalBytes, 'number');
     assert.equal(JSON.stringify(storageUsage).includes(runtime), false);
@@ -412,6 +414,11 @@ test(
         (event) => event.context?.requestId === body.requestId
       );
     assert.equal(revision.context.source.attribution.deviceId, marker.deviceId);
+    const expectedOwner = crypto.createHash('sha256')
+      .update(JSON.stringify(['chatgpt','fixture-user','fixture-workspace'])).digest('hex');
+    assert.equal(scheduleState.jobs[0].ownerDigest, expectedOwner);
+    assert.equal(JSON.stringify(list).includes(expectedOwner), false);
+    assert.equal(JSON.stringify(first).includes(expectedOwner), false);
     const signingKey = crypto.createPrivateKey(
         readProtectedFile(path.join(runtime, 'schedule-signing-key.pem'), cipher)
       ),

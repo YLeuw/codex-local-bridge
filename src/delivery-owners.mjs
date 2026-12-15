@@ -40,6 +40,7 @@ function changed() {
 
 export class DeliveryOwners {
   #observations = new WeakMap();
+  #pending = new WeakSet();
 
   invalidate(source) {
     this.#observations.delete(source);
@@ -58,14 +59,25 @@ export class DeliveryOwners {
           );
         });
       this.#observations.set(source, observation);
-      observation.catch(() => {
-        if (this.#observations.get(source) === observation) this.invalidate(source);
-      });
+      this.#pending.add(observation);
+      observation.then(
+        () => this.#pending.delete(observation),
+        () => {
+          this.#pending.delete(observation);
+          if (this.#observations.get(source) === observation) this.invalidate(source);
+        }
+      );
     }
     return observation;
   }
 
-  async begin(source, read, current) {
+  async begin(source, read, current, { durable = false, expectedOwner } = {}) {
+    // A due job can be much older than the last observed account notification.
+    if (
+      (durable || expectedOwner !== undefined) &&
+      !this.#pending.has(this.#observations.get(source))
+    )
+      this.invalidate(source);
     const initial = this.#observe(source, read);
     const original = await initial;
     const check = () => {
@@ -78,6 +90,13 @@ export class DeliveryOwners {
     };
     check();
     if (this.#observations.get(source) !== initial) throw changed();
+    if (expectedOwner !== undefined && (!original || original !== expectedOwner)) throw changed();
+    if (durable && !original)
+      throw new HttpError(
+        409,
+        'Codex cannot confirm a stable account and workspace for scheduling. Send directly or try again after sign-in.',
+        'schedule_owner_unavailable'
+      );
     return async (dispatch) => {
       check();
       if (this.#observations.get(source) !== initial) {
@@ -88,7 +107,7 @@ export class DeliveryOwners {
           throw changed();
       }
       // No yield between the final check and calling the transport.
-      return dispatch();
+      return dispatch(original);
     };
   }
 }

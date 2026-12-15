@@ -278,3 +278,47 @@ test('a malformed account reply is not evidence that a provider permits anonymou
   await assert.rejects(f.service.send('target',{text:'fixture',mode:'start'}), {code:'account_unavailable'});
   assert.deepEqual(writes,[]);
 });
+
+test('scheduled delivery refuses a different account after restart before attaching and accepts the original owner',async t=>{
+  const f = await fixture(t);
+  const {createHash} = await import('node:crypto');
+  const ownerDigest = createHash('sha256').update(JSON.stringify(['chatgpt','original','workspace'])).digest('hex');
+  let userId = 'different';
+  const actions=[];
+  f.fallback.request=async method=>{
+    if(method==='account/read') return {requiresOpenaiAuth:true,account:{type:'chatgpt'},userId,workspaceRouting:{chatgptAccountId:'workspace'}};
+    actions.push(method);
+    return {queuedSubmission:{id:'queued'}};
+  };
+  f.service.attach=async()=>actions.push('attach');
+  f.service.advanceQueue=()=>{};
+  const send=()=>f.service.send('target',{mode:'queue',text:'fixture',ownerDigest:'untrusted'},{expectedOwner:ownerDigest});
+  await assert.rejects(send(),{code:'account_changed'});
+  assert.deepEqual(actions,[]);
+  userId='original';
+  f.fallback.emit('notification',{method:'account/updated',params:{}});
+  assert.equal((await send()).status,'queued');
+  assert.deepEqual(actions,['attach','thread/queue/add']);
+});
+
+test('concurrent schedule admissions share a fresh owner read and cannot proceed without stable workspace evidence',async t=>{
+  const f=await fixture(t);
+  let reads=0, workspace='one';
+  f.fallback.request=async()=> {
+    reads++;
+    return {requiresOpenaiAuth:true,account:{type:'chatgpt'},userId:'owner',workspaceRouting:workspace ? {chatgptAccountId:workspace} : null};
+  };
+  const capture=async()=> {
+    const dispatch = await f.rpc.beginDelivery('target',{durable:true});
+    return dispatch(owner=>owner);
+  };
+  const [a,b]=await Promise.all([capture(),capture()]);
+  assert.equal(a,b);
+  assert.match(a,/^[a-f0-9]{64}$/);
+  assert.equal(reads,1);
+  workspace='two';
+  await assert.rejects(f.rpc.beginDelivery('target',{expectedOwner:a}),{code:'account_changed'});
+  assert.equal(reads,2);
+  workspace=null;
+  await assert.rejects(capture(),{code:'schedule_owner_unavailable'});
+});

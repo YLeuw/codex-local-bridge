@@ -135,12 +135,12 @@ export class RoutedRpc extends EventEmitter {
   }
   get ready(){return this.fallback.ready;}
   get epoch(){return this.fallback.epoch;}
-  beginDelivery(id){
+  beginDelivery(id,options){
     const owner=this.hub.routes.get(id), source=owner || this.fallback, epoch=this.epochFor(id);
     const read=()=>owner
       ? this.hub.request(owner,'account/read',{refreshToken:false},2500)
       : this.fallback.request('account/read',{refreshToken:false},2500);
-    return this.deliveryOwners.begin(source,read,()=>this.bindings.length>0 && this.epochFor(id)===epoch);
+    return this.deliveryOwners.begin(source,read,()=>this.bindings.length>0 && this.epochFor(id)===epoch,options);
   }
   pendingRequests(){return this.hub.pendingRequests();}
   canRespond(id){const key=unscoped(id);return key?this.hub.owners.get(key[1])?.ws.readyState===WebSocket.OPEN:Boolean(this.fallback.ready);}
