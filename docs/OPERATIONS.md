@@ -233,7 +233,13 @@ Restore refuses an existing destination, verifies the signed manifest and file h
 
 Before activation, keep phone access disabled, reconcile native message outcomes and latest separately retained receipts/checkpoints, resolve uncertain deliveries without resending, check configuration/executable paths, and replace restored access credentials so old revoked browser sessions cannot regain access. Preserve backend credentials only where current native sessions still require them; rotation has its own connection lifecycle. Clear `restoreReviewRequired` and remove the marker only after this review, then deliberately start the reconciled installation. There is no automatic command that declares an arbitrary old backup safe to replay. The `backupId` and restored manifest identify the source of the guarded restoration.
 
-Also reconcile restored browser approvals and revocations against the latest retained device-audit checkpoint. A valid older backup may precede a device revocation; successful decryption is not permission to reactivate that key.
+To reject a signed backup that predates a known change, keep the full signed JSON exports from `/api/schedules/audit` and `/api/devices/audit` separately from the backup. Protect these files as private records. Add the same options to **both** verify and restore.
+
+```powershell
+node scripts/state-maintenance.mjs verify --backup <backup-directory> --trusted-key <trusted-public-key.pem> --schedule-checkpoint <schedule-audit.json> --device-checkpoint <device-audit.json>
+```
+
+Each supplied audit must verify under the trusted key and its signed head must appear in the backup's history. A newer revocation, divergent history or missing device history stops restoration before creating the destination. If a checkpoint is omitted, the command cannot detect changes made after that backup for that history. These checks cover one signing key. Keep the restore guard in place and reconcile browser revocations and delivery receipts before activation.
 
 ## Removing phone access or uninstalling
 

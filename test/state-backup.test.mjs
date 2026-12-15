@@ -20,6 +20,45 @@ async function fixture(t){
   return{root,runtime,journal,storage,photo};
 }
 
+test('restore checks the supplied schedule history before creating a destination',async t=>{
+  const f=await fixture(t),key=f.storage.publicKey,earlier=f.storage.export();
+  const saved=await createStateBackup(f.runtime,{version:'fixture'});
+  const backup=path.join(f.runtime,'backups',saved.backupId);
+  const destination=path.join(f.root,'refused');
+  f.storage.write({jobs:[]},{kind:'later'});
+  const scheduleCheckpoint=f.storage.export();
+  const keyFile=path.join(f.root,'trusted.pem'),auditFile=path.join(f.root,'schedule.json');
+  fs.writeFileSync(keyFile,key);
+  fs.writeFileSync(auditFile,JSON.stringify(scheduleCheckpoint));
+  const args=['--backup',backup,'--trusted-key',keyFile,'--schedule-checkpoint',auditFile];
+  const run=(action,...extra)=>execFileSync(process.execPath,['scripts/state-maintenance.mjs',action,...args,...extra],{encoding:'utf8',stdio:'pipe',windowsHide:true});
+  const refused=error=>error.status===1 && /retained schedule checkpoint/i.test(error.stderr);
+  assert.throws(()=>run('verify'),refused);
+  assert.throws(()=>run('restore','--destination',destination),refused);
+  assert.equal(fs.existsSync(destination),false);
+  fs.writeFileSync(auditFile,JSON.stringify(earlier));
+  assert.equal(JSON.parse(run('verify')).verified,true);
+  assert.throws(()=>run('verify','--device-checkpoint',auditFile),error=>error.status===1 && /device history/i.test(error.stderr));
+  await assert.rejects(restoreStateBackup(backup,destination,key,{scheduleCheckpoint}),/checkpoint/i);
+  assert.equal(fs.existsSync(destination),false);
+  await assert.rejects(verifyStateBackup(backup,key,{deviceCheckpoint:{}}),/checkpoint/i);
+  await assert.rejects(verifyStateBackup(backup,key,{scheduleCheckpoint:null}));
+  const tampered=structuredClone(earlier);
+  tampered.events[0].context={kind:'wrong'};
+  await assert.rejects(verifyStateBackup(backup,key,{scheduleCheckpoint:tampered}));
+  const current=await createStateBackup(f.runtime,{version:'fixture'});
+  await verifyStateBackup(path.join(f.runtime,'backups',current.backupId),key,{scheduleCheckpoint:earlier});
+  // Two legitimate writers starting from the same signed prefix can
+  // produce different heads of equal length under the same key.
+  fs.copyFileSync(path.join(backup,'schedules.json'),f.storage.file);
+  const fork=new ScheduleStore(f.storage.file,f.storage.keyFile);
+  fork.read();
+  fork.write({jobs:[]},{kind:'different'});
+  const alternate=fork.export();
+  assert.equal(alternate.head.sequence,scheduleCheckpoint.head.sequence);
+  await assert.rejects(verifyStateBackup(path.join(f.runtime,'backups',current.backupId),key,{scheduleCheckpoint:alternate}),/checkpoint/i);
+});
+
 test('signed consistent backup restores exact state and photos into a fresh guarded destination',async t=>{
   const f=await fixture(t),result=await createStateBackup(f.runtime,{version:'fixture'}),backup=path.join(f.runtime,'backups',result.backupId),publicKey=f.storage.publicKey;
   const verified=await verifyStateBackup(backup,publicKey);assert.equal(verified.backupId,result.backupId);assert.equal(verified.files.some(file=>/backend\.json|bridge\.json/.test(file.name)),false);

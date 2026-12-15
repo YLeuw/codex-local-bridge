@@ -184,6 +184,26 @@ test('revoked or missing original local maintenance keys are never replaced or s
   await assert.rejects(fs.access(path.join(f.runtime, 'local-action-key.pem')));
 });
 
+test('a retained device audit refuses a signed backup predating revocation before restore creates files', async (t) => {
+  const f = await fixture(t);
+  await action(f);
+  const earlier = f.authority.exportAudit();
+  const saved = await createStateBackup(f.runtime, { version: 'fixture', cipher: f.cipher });
+  const backup = path.join(f.runtime, 'backups', saved.backupId);
+  localOperator(f, 'revoke', f.authority.list()[0].id);
+  const deviceCheckpoint = f.authority.exportAudit();
+  const options = {cipher:f.cipher,deviceCheckpoint};
+  const destination = path.join(f.runtime,'must-not-exist');
+  await assert.rejects(restoreStateBackup(backup,destination,f.publicKey,options),/checkpoint/i);
+  await assert.rejects(fs.access(destination),{code:'ENOENT'});
+  const fresh = await createStateBackup(f.runtime,{version:'fixture',cipher:f.cipher});
+  const current = path.join(f.runtime,'backups',fresh.backupId);
+  await verifyStateBackup(current,f.publicKey,{cipher:f.cipher,deviceCheckpoint:earlier});
+  await restoreStateBackup(current,destination,f.publicKey,options);
+  const restored = new DeviceAttribution({runtime:destination,cipher:f.cipher,signingKey:f.signingKey,origin});
+  assert.equal(restored.list()[0].status,'revoked');
+});
+
 test('device snapshots preserve encrypted audit frames and guarded restoration retains key identity and revocation', async (t) => {
   const f = await fixture(t);
   await action(f);
