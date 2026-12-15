@@ -27,6 +27,18 @@ function nativeScope(id) {
   return null;
 }
 
+/** @param {import('./lifecycle-contracts.js').RequestRecord} request
+ * @param {import('./lifecycle-contracts.js').RequestEnvelope | undefined} native */
+function sameEditorQuestion(request, native) {
+  return Boolean(
+    nativeScope(request.rpcId) &&
+    native &&
+    native.id === request.rpcId &&
+    native.method === request.method &&
+    JSON.stringify(native.params) === JSON.stringify(request.params)
+  );
+}
+
 export class RequestLifecycle extends EventEmitter {
   /** @param {RequestPorts} ports */
   constructor(ports) {
@@ -155,17 +167,25 @@ export class RequestLifecycle extends EventEmitter {
     });
   }
   disconnect() {
-    for (const pending of this.answering.values())
-      pending.reject(
-        new HttpError(
-          503,
-          'Connection lost while sending the answer. Reconnect and check the question before trying again.',
-          'delivery_unknown'
-        )
-      );
-    this.requestIds.clear();
+    // RoutedRpc emits disconnected for the fallback transport. Native editors
+    // have independent sockets and can still be awaiting an explicit answer.
+    const live = new Map((this.rpc.pendingRequests?.() ?? []).map((m) => [requestKey(m.id), m]));
+    for (const [id, request] of this.approvals) {
+      const key = requestKey(request.rpcId);
+      if (sameEditorQuestion(request, live.get(key))) continue;
+      this.approvals.delete(id);
+      this.requestIds.delete(key);
+      this.answering
+        .get(id)
+        ?.reject(
+          new HttpError(
+            503,
+            'Connection lost while sending the answer. Reconnect and check the question before trying again.',
+            'delivery_unknown'
+          )
+        );
+    }
     this.requestScope = crypto.randomUUID();
-    this.approvals.clear();
   }
   dispose() {
     this.savedQuestions.off('resolved', this.savedResolved);
@@ -295,7 +315,12 @@ export class RequestLifecycle extends EventEmitter {
     const epoch = this.rpc.epoch;
     Promise.resolve()
       .then(() => {
-        if (this.approvals.get(id) !== request || this.rpc.epoch !== epoch) return;
+        if (
+          this.approvals.get(id) !== request ||
+          (this.rpc.epoch !== epoch &&
+            !this.rpc.pendingRequests?.().some((native) => sameEditorQuestion(request, native)))
+        )
+          return;
         return this.rpc.respond(request.rpcId, response);
       })
       .catch((e) => this.answering.get(id)?.reject(e));

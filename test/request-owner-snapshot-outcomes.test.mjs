@@ -269,6 +269,19 @@ test('real owner routing retains A callback across B inventory and sends one exp
   const nativeQuestion = { ...callback('engine-A'), id: 7 };
   const a = await connect('engine-A', [nativeQuestion], answersA);
   const [original] = service.approvalViews(threadId);
+  const local = {...nativeQuestion, params:{...nativeQuestion.params, threadId:'fallback-thread'}};
+  fallback.emit('request', local);
+  const [previous] = service.approvalViews('fallback-thread');
+  assert.ok(previous);
+  fallback.ready = false;
+  fallback.emit('disconnected');
+  assert.deepEqual(service.approvalViews('fallback-thread'), []);
+  assert.deepEqual(service.approvalViews(threadId), [original]);
+  fallback.epoch++;
+  fallback.ready = true;
+  fallback.emit('request', local);
+  assert.notEqual(service.approvalViews('fallback-thread')[0].id, previous.id);
+  await assert.rejects(service.answer(previous.id, {decision:'decline'}), {code:'request_resolved'});
   assert.ok(original);
   await connect('engine-B', [], answersB);
   assert.deepEqual(service.approvalViews(threadId), [original]);
@@ -278,7 +291,13 @@ test('real owner routing retains A callback across B inventory and sends one exp
   const delivered = once(a, 'message');
   const answer = service.answer(original.id, { threadId, decision: 'decline' });
   answer.catch(() => {});
+  // The fallback can reconnect even between admission and the deferred write.
+  fallback.emit('disconnected');
+  fallback.epoch++;
+  assert.equal(service.approvalViews(threadId)[0]?.status, 'sending');
   await delivered;
+  fallback.emit('disconnected');
+  assert.equal(service.approvalViews(threadId)[0]?.status, 'sending');
   assert.deepEqual(answersA, [{ type: 'answer', id: 7, result: { decision: 'decline' } }]);
   assert.deepEqual(answersB, []);
   a.send(JSON.stringify({ type: 'native', message: { method: 'serverRequest/resolved',

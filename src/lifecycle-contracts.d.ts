@@ -109,6 +109,8 @@ export interface RequestPorts {
     epoch: number;
     respond(id: unknown, response: unknown): Promise<unknown>;
     canRespond?(id: unknown): boolean;
+    /** Callbacks still held by independent editor engines on fallback disconnect. */
+    pendingRequests?(): RequestEnvelope[];
   };
   savedQuestions: import('./saved-questions.mjs').SavedQuestions;
   read(threadId: string): Promise<unknown>;

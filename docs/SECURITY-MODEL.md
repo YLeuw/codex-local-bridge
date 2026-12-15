@@ -6,6 +6,14 @@ Single Windows user, trusted local filesystem, trusted VS Code/Codex installatio
 
 The Bridge is an agent-control surface. Prompt injection in repository content or model output is not solved by stripping input characters. Codex sandbox and approval policy remain the execution boundary. Browser display uses DOM text nodes, and the server applies a restrictive Content Security Policy.
 
+### What a device revocation changes
+
+An approved browser signature identifies a key. A device label, browser fingerprint or shared login cannot establish who used it. The editor connection identifies the process that owns a callback. The Codex account, workspace and model provider are separate from that process. Matching display names, plan types or provider names cannot establish that the account stayed the same.
+
+Revoking a browser key prevents new signed controls from that key. Work accepted earlier can still run, including scheduled or queued messages. Review pending work separately, cancel unwanted entries and check native history before retrying an uncertain send. Use Stop on an active turn if needed. Revocation cannot undo earlier filesystem changes or external actions.
+
+Before switching Codex accounts or workspaces, reconcile outstanding requests and pending work in the original account. The current editor routing checks alone cannot guarantee account continuity across a sign-in change.
+
 ## Controls
 
 | Boundary | Control | Limits |
