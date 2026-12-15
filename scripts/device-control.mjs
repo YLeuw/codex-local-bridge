@@ -43,7 +43,7 @@ function context(runtime, { cipher, fetch: fetchImpl = globalThis.fetch } = {}) 
       throw Error('Binary actions require upload MIME metadata only.');
     let response;
     try {
-      response = await fetchImpl(url, {
+      const options = {
         method: body === undefined ? 'GET' : 'POST',
         headers: {
           Authorization: 'Bearer ' + token,
@@ -57,7 +57,22 @@ function context(runtime, { cipher, fetch: fetchImpl = globalThis.fetch } = {}) 
           ? {}
           : { body: binary === undefined ? JSON.stringify(body) : binary }),
         signal: AbortSignal.timeout(120000)
-      });
+      };
+      try {
+        response = await fetchImpl(url, options);
+      } catch (error) {
+        // A pooled loopback socket can expire during a long local stall.
+        // Only a fresh enrollment challenge is disposable. Never replay a
+        // signed action, enrollment or nonce allocation after a reset.
+        if (
+          target !== '/api/devices/challenge' ||
+          body !== undefined ||
+          options.signal.aborted ||
+          error?.cause?.code !== 'ECONNRESET'
+        )
+          throw error;
+        response = await fetchImpl(url, options);
+      }
     } catch {
       throw Error('Could not reach this Bridge installation.');
     }

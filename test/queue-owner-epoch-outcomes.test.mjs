@@ -84,6 +84,46 @@ function fixture(t, { epochFor = true, epoch = true, stableHead = false } = {}) 
   };
 }
 
+for (const stage of ['active', 'head']) {
+  test(`an append waiting on ${stage} across expiry retains the original idle grace`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const f = fixture(t, { stableHead: true });
+    f.queue.changed('thread');
+    await settle();
+    t.mock.timers.tick(999);
+    const gate = f.hold(stage);
+    f.queue.resumeQueue('thread');
+    f.queue.changed('thread');
+    await gate.entered.promise;
+    t.mock.timers.tick(1);
+    await settle();
+    assert.deepEqual(f.starts, []);
+    gate.release.resolve();
+    await settle();
+    assert.deepEqual(f.starts, [{ owner: 'A', id: 'persisted-head' }]);
+  });
+}
+
+test('later arrivals cannot postpone fallback for an unchanged idle head', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture(t, { stableHead: true });
+  f.queue.changed('thread');
+  await settle();
+  for (const elapsed of [400, 400, 199]) {
+    t.mock.timers.tick(elapsed);
+    f.queue.resumeQueue('thread');
+    f.queue.changed('thread');
+    await settle();
+    assert.deepEqual(f.starts, []);
+  }
+  t.mock.timers.tick(1);
+  await settle();
+  assert.deepEqual(f.starts, [{ owner: 'A', id: 'persisted-head' }]);
+  t.mock.timers.tick(1000);
+  await settle();
+  assert.equal(f.starts.length, 1);
+});
+
 for (const stage of [
   'initial active',
   'initial head',
