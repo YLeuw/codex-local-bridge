@@ -387,3 +387,24 @@ test('a local key marker cannot claim a different registered device in a signed 
     /Local action key identity is incomplete/
   );
 });
+
+test('segmented device evidence carries a revocation across restore and rejects a substituted key', async t => {
+  const f = await fixture(t);
+  await action(f);
+  const old = await createStateBackup(f.runtime, { version: 'fixture', cipher: f.cipher });
+  const dir = path.join(f.runtime, 'test-archive');
+  const { appendAudit, readArchive } = await import('../src/audit-archive.mjs');
+  const first = await appendAudit(dir, 'device', f.authority.exportAudit(), f.publicKey);
+  localOperator(f, 'revoke', f.authority.list()[0].id);
+  const audit = f.authority.exportAudit();
+  const wrong = crypto.generateKeyPairSync('ed25519').publicKey.export({format:'pem',type:'spki'});
+  await assert.rejects(appendAudit(dir, 'device', audit, wrong, first.head));
+  assert.equal((await fs.readdir(dir)).length, 1);
+  const latest = await appendAudit(dir, 'device', audit, f.publicKey, first.head);
+  const deviceCheckpoint = await readArchive(dir, 'device', f.publicKey, latest.head);
+  assert.deepEqual(deviceCheckpoint, audit);
+  const dest = path.join(f.runtime, 'refused');
+  await assert.rejects(restoreStateBackup(path.join(f.runtime, 'backups', old.backupId), dest,
+    f.publicKey, {cipher:f.cipher,deviceCheckpoint}), /checkpoint/i);
+  await assert.rejects(fs.access(dest), {code:'ENOENT'});
+});

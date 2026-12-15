@@ -253,3 +253,59 @@ test('automatic backup failures wait for later activity after backoff and retain
  now+=300001;f.journal.emit('settled',{operation:'send:fixture'});await automatic.pending;assert.equal(attempts,2);
  assert.equal(f.journal.entries.get('known_request_1234').state,'complete');
 });
+test('archived schedule checkpoints require every signed segment in order and the independently retained tip', async t => {
+  const f = await fixture(t);
+  const archive = path.join(f.root, 'archive');
+  const key = path.join(f.root, 'trusted.pem');
+  const file = path.join(f.root, 'audit.json');
+  fs.writeFileSync(key, f.storage.publicKey);
+  const run = (...args) => JSON.parse(execFileSync(process.execPath,
+    ['scripts/state-maintenance.mjs', ...args, '--trusted-key', key],
+    { encoding: 'utf8', windowsHide: true, stdio: 'pipe' }));
+  const append = (...args) => run('archive', '--schedule-checkpoint', file, '--destination', archive, ...args);
+  const save = () => fs.writeFileSync(file, JSON.stringify(f.storage.export()));
+  save();
+  const first = append();
+  assert.equal(first.head, f.storage.export().head.hash);
+  const snapshot = async () => path.join(f.runtime, 'backups',
+    (await createStateBackup(f.runtime, {version:'fixture'})).backupId);
+  const old = await snapshot();
+  f.storage.write({jobs:[]}, {kind:'later'});
+  save();
+  const second = append('--schedule-head', first.head);
+  assert.equal(second.head, f.storage.export().head.hash);
+  const current = await snapshot();
+  const dest = path.join(f.root, 'restored');
+  const restore = (backup, head) => run('restore', '--backup', backup, '--destination', dest,
+    '--schedule-checkpoint', archive, '--schedule-head', head);
+  const refused = error => error.status === 1 && /archive|checkpoint/i.test(error.stderr);
+  assert.throws(() => restore(old, second.head), refused);
+  assert.throws(() => append('--schedule-head', first.head), refused);
+  const names = fs.readdirSync(archive).sort().map(name => path.join(archive, name));
+  assert.equal(names.length, 2);
+  const [a,b] = names.map(name => fs.readFileSync(name));
+  fs.unlinkSync(names[1]);
+  assert.throws(() => restore(current, second.head), refused);
+  fs.writeFileSync(names[1], a);
+  fs.writeFileSync(names[0], b);
+  assert.throws(() => restore(current, second.head), refused);
+  fs.unlinkSync(names[0]);
+  assert.throws(() => restore(current, second.head), refused);
+  assert.equal(fs.existsSync(dest), false);
+  fs.writeFileSync(names[0], a);
+  fs.writeFileSync(names[1], b);
+
+  const bad = JSON.parse(b);
+  bad.records[0].context = {kind:'forged'};
+  fs.writeFileSync(names[1], JSON.stringify(bad));
+  assert.throws(() => restore(current, second.head), error => error.status === 1 && /integrity/i.test(error.stderr));
+  fs.writeFileSync(names[1], 'private-fixture-content');
+  assert.throws(() => restore(current, second.head), error =>
+    error.status === 1 && /archive/i.test(error.stderr) && !error.stderr.includes('private-fixture-content'));
+  fs.writeFileSync(names[1], b);
+  assert.deepEqual(append('--schedule-head', second.head), {head:second.head, appended:0});
+  assert.equal(fs.readdirSync(archive).length, 2);
+  assert.equal(fs.existsSync(dest), false);
+  restore(current, second.head);
+  assert.equal(fs.existsSync(path.join(dest,'restore-review.json')), true);
+});
