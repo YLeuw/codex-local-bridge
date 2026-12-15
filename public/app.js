@@ -9,6 +9,7 @@ import {imageDrafts} from './attachments.js';
 import {RequestDismissals,HomeAttention} from './attention.js';
 import {localScheduleValue,scheduleMaximum,creditsResetTime,suggestedScheduleZone,scheduleZones} from './schedule-time.js';
 import {sessionControls} from './session-controls.js';
+import {FormAttempts} from './form-attempts.js';
 import {installModelControls} from './model-controls.js';
 import {mobileLayout,fitPhoneViewport} from './viewport.js';
 import {toolCard} from './tool-card.js';
@@ -146,6 +147,7 @@ function requirePhoneAccess() {
   error.status = 503; error.code = 'phone_access_disabled'; throw error;
 }
 function showPhoneDisabled() {
+  formAttempts.clear();
   const changed = !state.phoneAccessDisabled;
   state.phoneAccessDisabled = true;
   clearTimeout(reconnectTimer); reconnectTimer = null; pairToken = null;
@@ -197,7 +199,7 @@ function notice(text, error = false) {
   $('notice').textContent = text; $('notice').classList.toggle('error', error); $('notice').hidden = false;
   clearTimeout(noticeTimer); noticeTimer = setTimeout(() => $('notice').hidden = true, error ? 14000 : 6000);
 }
-function showLogin() { if(state.phoneAccessDisabled)return;clearTimeout(reconnectTimer);reconnectTimer=null;$('reconnecting').hidden=true;$('login').hidden = false; $('app').hidden = true; closeTransport(); }
+function showLogin() { formAttempts.clear();if(state.phoneAccessDisabled)return;clearTimeout(reconnectTimer);reconnectTimer=null;$('reconnecting').hidden=true;$('login').hidden = false; $('app').hidden = true; closeTransport(); }
 async function login(token) {
   requirePhoneAccess();
   pairToken=token;
@@ -379,7 +381,9 @@ function renderMessages(earlier = false) {
   if (earlier) panel.scrollTop = Math.max(0,oldTop + panel.scrollHeight - oldHeight);
   else panel.scrollTop = nearEnd && !loadingHistory ? panel.scrollHeight : oldTop;
 }
+const formAttempts=new FormAttempts(api,id);
 const renderSessionControls=sessionControls({api,getDetail:()=>state.detail,refresh:refreshDetail,notice,requestId:id,
+  formAttempts,getGeneration:()=>viewGeneration,
   archived:async thread=>{
     if(state.threadId===thread){state.threadId=null;state.detail=null;closeTransport();history.replaceState(null,'','/');$('app').classList.remove('chat-open');$('chat').hidden=true;$('empty').hidden=false;connectEvents();}
     await refreshThreads();
@@ -830,10 +834,13 @@ $('stop').onclick = () => requestStop();
 
 $('resume-goal').onclick = async () => {
   if (busy) return; busy = true; renderHeader();
+  const thread=state.threadId, generation=viewGeneration;
+  const current=()=>thread===state.threadId&&generation===viewGeneration;
   try {
-    await api(`/api/threads/${state.threadId}/resume-goal`, { requestId: id() });
+    await formAttempts.submit(`/api/threads/${thread}/resume-goal`, {});
+    if(!current())return;
     notice('Goal resumed on your PC.'); await refreshDetail();
-  } catch (e) { notice(e.message, true); }
+  } catch (e) { if(current())notice(e.message, true); }
   finally { busy = false; renderHeader(); }
 };
 $('use-native-draft').onclick=async()=>{
@@ -851,17 +858,37 @@ $('use-native-draft').onclick=async()=>{
     if(session.adoptNative)await composerDrafts.leave(id());
   }catch(error){notice(error.message,true);}
 };
-function newChat() { $('new-dialog').showModal(); modelControls.prepareNew(); $('first-message').focus(); }
+let createSession;
+function newChat() {
+  createSession={pending:false};
+  $('create').disabled=false;
+  $('new-dialog').showModal(); modelControls.prepareNew(); $('first-message').focus();
+}
+function createFields() {
+  return {workspace:$('workspace').value,title:$('title').value,text:$('first-message').value,
+    planMode:$('new-plan-mode').checked,...modelControls.newSelection()};
+}
 $('new-chat').onclick = newChat; $('empty-new').onclick = newChat; $('cancel-new').onclick = () => $('new-dialog').close();
 $('create-form').addEventListener('submit', async e => {
-  e.preventDefault(); if (busy) return; busy = true; $('create').disabled = true;
+  e.preventDefault();
+  const session=createSession, generation=navigation;
+  if(!session||session.pending||!$('new-dialog').open)return;
+  session.pending=true; $('create').disabled=true;
+  const fields=createFields();
+  const current=()=>createSession===session&&$('new-dialog').open&&generation===navigation&&
+    JSON.stringify(fields)===JSON.stringify(createFields());
   try {
-    const result = await api('/api/threads', { requestId: id(), workspace: $('workspace').value, title: $('title').value, text: $('first-message').value, planMode:$('new-plan-mode').checked,...modelControls.newSelection() });
-    $('new-dialog').close(); $('title').value = ''; $('first-message').value = ''; $('new-plan-mode').checked=false; await openThread(result.threadId); notice('Started on your PC.');
+    const result=await formAttempts.submit('/api/threads',fields);
+    if(!current())return;
+    $('new-dialog').close(); $('title').value = ''; $('first-message').value = ''; $('new-plan-mode').checked=false;
+    $('new-model-select').value=''; $('new-model-select').onchange();
+    await openThread(result.threadId);
+    if(state.threadId===result.threadId)notice('Started on your PC.');
   } catch (e) {
-    if (e.threadId) { $('new-dialog').close(); await openThread(e.threadId); }
+    if(!current())return;
+    if (e.threadId) { $('new-dialog').close(); await openThread(e.threadId); if(state.threadId!==e.threadId)return; }
     notice(e.message, true);
-  } finally { busy = false; $('create').disabled = false; renderHeader(); }
+  } finally { session.pending=false; if(createSession===session)$('create').disabled=false; }
 });
 
 function scheduleTimeLabel(job) {
@@ -881,6 +908,8 @@ function openSchedule(job = null) {
   const timeZone = job?.timeZone || (state.status?.timeZoneConfigured ? state.status.timeZone : suggestedScheduleZone(state.status?.timeZone || 'UTC'));
   const now = new Date(Date.now() + (state.clockOffset || 0));
   scheduleDraft = { threadId, id:job?.id || null, timeZone, composerText:job ? null : $('message').value };
+  scheduleSaving=false;
+  $('cancel-schedule-dialog').disabled=false;
   $('schedule-heading').textContent = job ? 'Edit scheduled message' : 'Schedule a message';
   $('schedule-chat').textContent = job?.threadTitle || state.detail?.thread.name || state.detail?.thread.preview || 'Local chat';
   $('schedule-message').value = job?.text || $('message').value;
@@ -933,19 +962,27 @@ $('cancel-schedule-dialog').onclick = () => { if (!scheduleSaving) $('schedule-d
 $('schedule-form').addEventListener('submit', async e => {
   e.preventDefault(); if (scheduleSaving || !scheduleDraft) return;
   scheduleSaving = true; $('save-schedule').disabled = true; $('cancel-schedule-dialog').disabled = true; $('schedule-error').hidden = true;
-  const draft = { ...scheduleDraft };
+  const draft=scheduleDraft, generation=navigation;
+  const fields=()=>({threadId:draft.threadId,text:$('schedule-message').value,mode:$('schedule-mode').value,
+    dueLocal:$('schedule-time').value,timeZone:draft.timeZone,timing:$('schedule-when').value==='now'?'now':'custom'});
+  const submitted=fields();
+  const current=()=>scheduleDraft===draft&&navigation===generation&&$('schedule-dialog').open&&
+    JSON.stringify(submitted)===JSON.stringify(fields());
   try {
     if($('schedule-when').value!=='now'&&$('schedule-time').value>$('schedule-time').max)throw Error('Schedule messages no more than one month ahead.');
     const endpoint = draft.id ? `/api/schedules/${draft.id}/update` : '/api/schedules';
-    await api(endpoint, { requestId:id(), threadId:draft.threadId, text:$('schedule-message').value, mode:$('schedule-mode').value, dueLocal:$('schedule-time').value, timeZone:draft.timeZone, timing:$('schedule-when').value==='now'?'now':'custom' });
+    await formAttempts.submit(endpoint,submitted);
+    if(!current())return;
     $('schedule-dialog').close();
     if (!draft.id && draft.threadId === state.threadId && $('message').value === draft.composerText) {
       $('message').value = ''; renderHeader();
     }
-    await refreshSchedules(); $('scheduled-panel').open = true;
+    await refreshSchedules();
+    if(scheduleDraft!==draft||navigation!==generation)return;
+    $('scheduled-panel').open = true;
     notice(draft.id ? 'Scheduled message updated.' : 'Message scheduled on your PC.');
-  } catch (e) { $('schedule-error').textContent = e.message; $('schedule-error').hidden = false; }
-  finally { scheduleSaving = false; $('save-schedule').disabled = false; $('cancel-schedule-dialog').disabled = false; }
+  } catch (e) { if(current()){ $('schedule-error').textContent = e.message; $('schedule-error').hidden = false; } }
+  finally { if(scheduleDraft===draft){ scheduleSaving = false; $('save-schedule').disabled = false; $('cancel-schedule-dialog').disabled = false; } }
 });
 
 function renderSchedules(container, jobs, global = false) {

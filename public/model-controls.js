@@ -77,14 +77,24 @@ export function installModelControls({api,getDetail,refresh,notice,requestId}){
     options(newEffort,row?row.supportedReasoningEfforts.map(option=>({value:option.reasoningEffort,label:effortLabel(option.reasoningEffort)})):[{value:'',label:'Use Codex default'}],row?.defaultReasoningEffort||'');
   };
   async function prepareNew(){
-    const mine=++newGeneration;newCatalogue=[];
-    options(newModel,[{value:'',label:'Use Codex default'}],'');newModel.onchange();
+    const mine=++newGeneration;
+    if(!newModel.value)newModel.onchange();
     byId('new-model-error').textContent='';
     try{
       const result=await api('/api/models');
       if(mine!==newGeneration||!byId('new-dialog').open)return;
-      newCatalogue=result.data||[];
-      options(newModel,[{value:'',label:'Use Codex default'},...newCatalogue.map(row=>({value:row.model,label:row.displayName}))],'');
+      const selected=newModel.value, effort=newEffort.value, catalogue=result.data||[];
+      // A reopened form may be reconciling an already accepted create. Never
+      // silently change its request by substituting the current default.
+      if(selected&&!catalogue.some(row=>row.model===selected&&
+        row.supportedReasoningEfforts.some(option=>option.reasoningEffort===effort))){
+        byId('new-model-error').textContent='The previous selection is missing from the current list. It is kept for this retry.';
+        return;
+      }
+      newCatalogue=catalogue;
+      options(newModel,[{value:'',label:'Use Codex default'},...newCatalogue.map(row=>({value:row.model,label:row.displayName}))],selected);
+      newModel.onchange();
+      if(selected)newEffort.value=effort;
     }catch{if(mine===newGeneration)byId('new-model-error').textContent='Model options could not be loaded. You can still start with the Codex default.';}
   }
   return {render,prepareNew,newSelection:()=>newModel.value?{model:newModel.value,effort:newEffort.value}:{}};
