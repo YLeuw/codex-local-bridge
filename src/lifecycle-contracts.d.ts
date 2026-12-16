@@ -115,6 +115,7 @@ export interface RequestPorts {
     epoch: number;
     respond(id: unknown, response: unknown): Promise<unknown>;
     canRespond?(id: unknown): boolean;
+    captureAnswer?(id: RpcId): Promise<(write: () => Promise<unknown>) => Promise<unknown>>;
     /** Callbacks still held by independent editor engines on fallback disconnect. */
     pendingRequests?(): RequestEnvelope[];
   };
