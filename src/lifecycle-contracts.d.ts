@@ -110,12 +110,15 @@ export interface AnswerBody {
   scope?: string;
   permissions?: unknown;
 }
+export type AnswerGuard = (
+  write: (beforeWrite?: () => void) => Promise<unknown>
+) => Promise<unknown>;
 export interface RequestPorts {
   rpc: {
     epoch: number;
     respond(id: unknown, response: unknown): Promise<unknown>;
     canRespond?(id: unknown): boolean;
-    captureAnswer?(id: RpcId): Promise<(write: () => Promise<unknown>) => Promise<unknown>>;
+    captureAnswer?(id: RpcId, message: RequestEnvelope): Promise<AnswerGuard>;
     /** Callbacks still held by independent editor engines on fallback disconnect. */
     pendingRequests?(): RequestEnvelope[];
   };

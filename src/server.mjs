@@ -502,7 +502,11 @@ export const server = createBridgeServer({config,accessToken,boundary,installati
   }:undefined
 });
 
-const ownerHub=new OwnerHub(server,backendToken,{statusFile:restoreBlocked?undefined:path.join(RUNTIME,'native-owners.json'),cipher:storageCipher});
+const ownerHub=new OwnerHub(server,backendToken,{
+  statusFile:restoreBlocked?undefined:path.join(RUNTIME,'native-owners.json'),
+  questionFile:restoreBlocked?undefined:path.join(RUNTIME,'question-owners.bin'),
+  cipher:storageCipher
+});
 ownerHub.on('routeChanged',()=>{scheduler?.arm();attention.invalidate();});
 const editorHosts=new EditorHostHub(server,backendToken,{allowedQueueFiles:editorQueueFiles,serverQueues:config.nativeServerQueue===true,protectedUploads:true,readUpload:id=>readUploadedImage(id,{cipher:storageCipher,allowRemote:false})});
 function localHealth() {

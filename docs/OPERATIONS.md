@@ -170,6 +170,8 @@ Include `runtime/schedule-signing-key.pem`, signed schedules and delivery receip
 
 ## Local data and retention
 
+The encrypted `question-owners.bin` retains up to 1,024 recent editor question fingerprints, corresponding account and workspace digests, and an attempted-answer flag. It contains no question or answer text. An older, missing or unreadable record leaves a replayed question for VS Code to handle. If the phone shows an uncertain answer, check the original chat before responding again. Restoring an old copy can lose evidence of a newer attempt. Never restore this file separately to retry an answer.
+
 Disposable encrypted server diagnostics are limited to 8 MiB; phone-read diagnostics to 2 MiB. Appending a record triggers retention of the newest whole authenticated records, with no idle polling. This rule never applies to receipts or signed audit history. Damaged logs are left intact for investigation. The authenticated `/api/storage` read reports category sizes, warning budgets and whether its bounded metadata scan was incomplete; it never includes private paths or message contents. Budgets for durable state and media are warnings, not permission to delete work.
 
 Static browser build caches are checked on application startup. The current build, two newest generations and builds requested in the last 30 days are retained. Only recognized generated files are removed; unknown entries, links and incomplete scans are preserved. Browser requests renew old-build leases without an interval timer. Images are retained unless they qualify for the narrow cancelled-upload cleanup below; age alone never authorizes image deletion.
