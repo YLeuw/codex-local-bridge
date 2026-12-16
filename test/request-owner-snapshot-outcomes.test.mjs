@@ -42,6 +42,26 @@ function inventory(ownerId, requestIds, complete = true) {
   return { ownerId, threadIds: [threadId], requestIds, complete };
 }
 
+test('revocation during account verification keeps the native question unanswered', async t => {
+  const f = fixture(t);
+  let live = true;
+  f.lifecycle.rpc.captureAnswer = async () => async write => {
+    live = false;
+    return write();
+  };
+  f.lifecycle.receive(callback('engine-A'));
+  const card = f.lifecycle.views(threadId)[0];
+  const pending = f.lifecycle.answer(card.id, { threadId, decision: 'decline' }, () => {
+    if (!live) throw Object.assign(Error('revoked'), {code:'device_not_approved'});
+  });
+  const result = pending.catch(error => error.code);
+  await new Promise(setImmediate);
+  if (f.responses.length) f.lifecycle.snapshot(inventory('engine-A', []));
+  assert.deepEqual(f.responses, []);
+  assert.equal(await result, 'device_not_approved');
+  assert.deepEqual(f.lifecycle.views(threadId), [card]);
+});
+
 for (const complete of [true, false]) {
   test(`engine B's ${complete ? 'complete' : 'incomplete'} inventory cannot change engine A's pending card`, t => {
     const f = fixture(t);

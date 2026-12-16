@@ -481,6 +481,19 @@ export class DeviceAttribution {
     }
     return { deviceId, nonces };
   }
+  assertActiveActor(actor) {
+    this.assertReady();
+    const context = this.#actors.get(actor);
+    const device = this.devices.get(actor?.deviceId);
+    if (
+      context?.kind !== 'device' ||
+      context.outcome ||
+      device?.status !== 'approved' ||
+      device.keyId !== actor.keyId
+    )
+      deny('This device is no longer approved.', 'device_not_approved');
+  }
+
   verify(session, input) {
     this.assertReady();
     strict(input, ['proof', 'method', 'path', 'body', 'binary', 'origin']);

@@ -239,8 +239,12 @@ export class RequestLifecycle extends EventEmitter {
             : request.status
       }));
   }
-  /** @param {string} id @param {import('./lifecycle-contracts.js').AnswerBody} body */
-  async answer(id, body) {
+  /**
+   * @param {string} id
+   * @param {import('./lifecycle-contracts.js').AnswerBody} body
+   * @param {()=>void} [assertDevice]
+   */
+  async answer(id, body, assertDevice) {
     // A retry can reach a freshly recovered web process before its first
     // snapshot. Rehydrate the owning chat rather than dismissing its question.
     if (body.threadId && !this.approvals.has(String(id))) await this.read(checkId(body.threadId));
@@ -248,8 +252,10 @@ export class RequestLifecycle extends EventEmitter {
       const result = await this.savedQuestions.answer(
         id,
         body,
-        (/** @type {string} */ threadId, /** @type {string} */ text) =>
-          this.send(threadId, { text, mode: 'queue', requestId: body.requestId })
+        (/** @type {string} */ threadId, /** @type {string} */ text) => {
+          assertDevice?.();
+          return this.send(threadId, { text, mode: 'queue', requestId: body.requestId });
+        }
       );
       this.emit('event', { method: 'bridge/approval', params: { threadId: result.threadId } });
       return result;
@@ -353,6 +359,8 @@ export class RequestLifecycle extends EventEmitter {
           !this.rpc.pendingRequests?.().some((native) => sameEditorQuestion(request, native)))
       )
         return;
+      // The signed phone can be revoked while the account probe is pending.
+      assertDevice?.();
       attempted = true;
       return this.rpc.respond(request.rpcId, response);
     };

@@ -429,7 +429,11 @@ async function dispatchAction(req, method, url, getBody) {
     else if (match?.[2] === 'attach') { operation = `attach:${match[1]}`; action = async () => { await service.attach(match[1]); return { threadId: match[1], status: 'attached' }; }; }
     else {
       const approval = /^\/api\/approvals\/([a-zA-Z0-9_-]+)$/.exec(url.pathname);
-      if (approval) { operation = `approval:${approval[1]}`; action = () => service.answer(approval[1], b); }
+      if (approval) {
+        operation = `approval:${approval[1]}`;
+        const actor = req.deviceActor;
+        action = () => service.answer(approval[1], b, () => deviceAttribution.assertActiveActor(actor));
+      }
     }
     if (action) return await journal.run(b.requestId, operation, b, action, clientSurface(req));
   }

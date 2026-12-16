@@ -253,6 +253,17 @@ test('same labels and fingerprints cannot merge different keys or restore revoke
   );
 });
 
+test('only the verified actor can carry live device authority up to dispatch', (t) => {
+  const f = fixture(t);
+  const a = approved(f);
+  const actor = f.authority.verify(session, signed(f.authority, a.browser, a.device));
+  f.authority.assertActiveActor(actor);
+  assert.throws(() => f.authority.assertActiveActor({ ...actor }), { code: 'device_not_approved' });
+  f.authority.revoke(operator(f, 'revoke', a.device.id), a.device.id);
+  assert.throws(() => f.authority.assertActiveActor(actor), { code: 'device_not_approved' });
+  f.authority.recordOutcome(actor, { state: 'rejected', code: 'device_not_approved' });
+});
+
 test('an approved device can approve or revoke only the exact signed management action', (t) => {
   const f = fixture(t),
     a = approved(f),
