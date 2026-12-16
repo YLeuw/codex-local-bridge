@@ -124,6 +124,60 @@ for (const warm of [false, true]) {
   });
 }
 
+test('only the current subscription can reset backoff after an encrypted handshake', async () => {
+  const { context: c } = fixture([], true);
+  Object.assign(c, {
+    socket: null, viewGeneration: 1, refreshStopReceipts() {},
+    async refreshVisibleThreads() {}, async refreshSchedules() {}, refreshAttention() {}
+  });
+  c.state.reconnectFailures = 4;
+  c.streamConnected = false;
+  c.connectEvents();
+  const replies = [];
+  c.socket.request = () => new Promise(resolve => replies.push(resolve));
+  c.socket.opened();
+  assert.equal(c.state.reconnectFailures, 4);
+  assert.equal(c.streamConnected, false);
+  c.state.threadId = 'new-chat';
+  c.viewGeneration++;
+  c.subscribe();
+  replies[0]({ threadId: 'synthetic-chat' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(c.state.reconnectFailures, 4);
+  replies[1]({ threadId: 'new-chat' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(c.state.reconnectFailures, 0);
+  assert.equal(c.streamConnected, true);
+});
+
+test('a silent fallback expires once and keeps the previous retry budget', async () => {
+  const f = fixture([], true);
+  const c = f.context;
+  c.socket = null;
+  c.state.reconnectFailures = 3;
+  c.startFallback();
+  assert.equal(f.timers.size, 1);
+  await f.tick();
+  assert.equal(c.fallback, null);
+  assert.equal(c.state.reconnectFailures, 4);
+  assert.equal(f.timers.size, 1);
+  assert.equal(f.requests.length, 0);
+});
+
+test('fallback waits for the server stream confirmation before resetting backoff', () => {
+  const { context: c } = fixture([], true);
+  Object.assign(c, {
+    socket: null, receiveEvent() {}, refreshStopReceipts() {},
+    async refreshVisibleThreads() {}, async refreshSchedules() {}, refreshAttention() {}
+  });
+  c.state.reconnectFailures = 3;
+  c.startFallback();
+  c.fallback.onopen?.();
+  assert.equal(c.state.reconnectFailures, 3);
+  c.fallback.onmessage({ data: JSON.stringify({ method: 'bridge/streamConnected', params: { threadId: c.state.threadId } }) });
+  assert.equal(c.state.reconnectFailures, 0);
+});
+
 test('warm recovery survives repeated gateway failures with one jittered timer and no resubmission', async () => {
   const f = fixture([
     ...[502,503,504,503,502,504,503,503].map(status=>({status,body:{error:'Starting'}})),
@@ -144,8 +198,10 @@ test('warm recovery survives repeated gateway failures with one jittered timer a
   assert.ok(delays.every(ms=>ms<=30000));
   assert.equal(delays.at(-1),delays.at(-2));
   assert.equal(f.transports,1);
-  Object.assign(c,{subscribe(){},refreshStopReceipts(){},refreshVisibleThreads:async()=>{},refreshSchedules:async()=>{},refreshAttention(){}});
+  Object.assign(c,{viewGeneration:1,refreshStopReceipts(){},refreshVisibleThreads:async()=>{},refreshSchedules:async()=>{},refreshAttention(){}});
+  c.socket.request = async frame => ({ threadId: frame.subscribe });
   c.socket.opened();
+  await new Promise(resolve => setImmediate(resolve));
   c.socket.closed();
   assert.equal([...f.timers.values()][0].delay,delays[0]);
   assert.ok(f.requests.every(request=>request.method==='GET'));

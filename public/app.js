@@ -1027,6 +1027,7 @@ $('export-schedule-audit').onclick=async()=>{
 };
 function closeTransport() {
   socket?.close(); socket = null;
+  clearTimeout(fallback?.confirmationTimer);
   fallback?.close(); fallback = null;
   streamConnected = false;
 }
@@ -1103,8 +1104,19 @@ function receiveEvent(m) {
 function subscribe() {
   if (state.phoneAccessDisabled) return;
   const transport = socket, generation = viewGeneration;
-  transport.request({subscribe:state.threadId,patches:true}).catch(e => {
-    if (transport === socket && generation === viewGeneration && !e.network) notice(e.message,true);
+  const threadId = state.threadId;
+  const current = () => transport === socket && generation === viewGeneration && threadId === state.threadId;
+  transport.request({subscribe:threadId,patches:true}).then(reply => {
+    if (!current()) return;
+    if (reply?.threadId !== threadId) { transport.retire(); return; }
+    connectedTransport();
+  }, e => {
+    if (!current() || e.network) return;
+    if (e.code==='phone_access_disabled') return showPhoneDisabled();
+    if (e.status===401) return showLogin();
+    if (e.status===426) return showIncompatible();
+    if ([502,503,504].includes(e.status)) { transport.retire(); return; }
+    notice(e.message,true);
   });
 }
 function connectedTransport() {
@@ -1116,10 +1128,28 @@ function connectedTransport() {
 }
 function startFallback() {
   if (state.phoneAccessDisabled || state.protocolMismatch) return;
+  clearTimeout(fallback?.confirmationTimer);
   fallback?.close();
   const source = fallback = new EventSource('/api/events'+(state.threadId ? '?threadId='+encodeURIComponent(state.threadId) : ''));
-  source.onmessage = ({data}) => { if (source === fallback) receiveEvent(JSON.parse(data)); };
-  source.onopen = () => { if (source === fallback) { connectedTransport(); refreshStopReceipts(state.threadId);refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {});refreshAttention(); } };
+  // The PC emits streamConnected immediately. A proxy may open but buffer the stream.
+  source.confirmationTimer = setTimeout(() => {
+    if (source !== fallback) return;
+    closeTransport();
+    connectionLost();
+  }, 8000);
+  source.onmessage = ({data}) => {
+    if (source !== fallback) return;
+    const event = JSON.parse(data);
+    if (event.method==='bridge/streamConnected' && event.params?.threadId===state.threadId) {
+      clearTimeout(source.confirmationTimer);
+      connectedTransport();
+      refreshStopReceipts(state.threadId);
+      refreshVisibleThreads().catch(() => {});
+      refreshSchedules().catch(() => {});
+      refreshAttention();
+    }
+    receiveEvent(event);
+  };
   source.onerror = () => { if (source === fallback) { closeTransport(); connectionLost(); } };
 }
 function connectEvents() {
@@ -1130,7 +1160,7 @@ function connectEvents() {
   let opened = false;
   const transport = socket = new LiveSocket(receiveEvent,() => {
     if (state.phoneAccessDisabled || socket !== transport) return;
-    opened = true; connectedTransport(); subscribe();
+    opened = true; subscribe();
     refreshStopReceipts(state.threadId);
     refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {});refreshAttention();
   },reason => {
