@@ -11,14 +11,58 @@ test('outcome counts use the latest receipt state and refresh after five seconds
     ['other', { state: 'uncertain', error: 'secret-error' }]
   ]);
   const first = metrics.snapshot(entries);
-  assert.deepEqual(first.receipts, { pending: 1, uncertain: 1 });
+  assert.deepEqual(first.receipts, {
+    pending: 1,
+    uncertain: 1,
+    oldestPendingMs: null,
+    unknownAge: 1
+  });
   assert.doesNotMatch(JSON.stringify(first), /secret/);
   entries.set('secret-id', { state: 'complete' });
   entries.set('other', { state: 'rejected' });
   time = 4999;
   assert.deepEqual(metrics.snapshot(entries).receipts, first.receipts);
   time = 5000;
-  assert.deepEqual(metrics.snapshot(entries).receipts, { pending: 0, uncertain: 0 });
+  assert.deepEqual(metrics.snapshot(entries).receipts, {
+    pending: 0,
+    uncertain: 0,
+    oldestPendingMs: null,
+    unknownAge: 0
+  });
+});
+
+test('pending age survives a restart and never treats unknown times as fresh work', () => {
+  const start = Date.UTC(2026, 0, 1);
+  let time = 0;
+  const metrics = new LiveMetrics(
+    new Map(),
+    () => time,
+    () => start + time
+  );
+  const iso = (ms) => new Date(start + ms).toISOString();
+  const entries = new Map([
+    ['secret-old', { state: 'pending', requestedAt: iso(-60000), at: iso(-1) }],
+    ['secret-legacy', { state: 'pending', at: iso(-30000) }],
+    ['secret-future', { state: 'pending', requestedAt: iso(10000) }],
+    ['secret-bad', { state: 'pending', requestedAt: 'secret-invalid' }],
+    ['secret-complete', { state: 'complete', requestedAt: iso(-120000) }],
+    ['secret-unknown', { state: 'uncertain', requestedAt: iso(-120000) }]
+  ]);
+  const first = metrics.snapshot(entries);
+  assert.deepEqual(first.receipts, {
+    pending: 4,
+    uncertain: 1,
+    oldestPendingMs: 60000,
+    unknownAge: 2
+  });
+  assert.doesNotMatch(JSON.stringify(first), /secret|2025-|2026-/);
+  entries.delete('secret-old');
+  time = 4999;
+  assert.deepEqual(metrics.snapshot(entries).receipts, first.receipts);
+  time = 5000;
+  assert.equal(metrics.snapshot(entries).receipts.oldestPendingMs, 35000);
+  time = 10000;
+  assert.equal(metrics.snapshot(entries).receipts.unknownAge, 1);
 });
 
 test('catch-up distribution counts each completed read cycle once across bucket boundaries', () => {

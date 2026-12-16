@@ -10,9 +10,10 @@ export class LiveMetrics {
   #receipts;
   coalesced = 0;
 
-  constructor(watches, clock = () => performance.now()) {
+  constructor(watches, clock = () => performance.now(), wallClock = Date.now) {
     this.watches = watches;
     this.clock = clock;
+    this.wallClock = wallClock;
   }
 
   closed(reason) {
@@ -69,22 +70,33 @@ export class LiveMetrics {
     // Scan existing receipt identities only on demand. A burst of diagnostic
     // requests must not walk the entire retained history for every caller.
     if (entries && (!this.#receipts || now - this.#receipts.at >= 5000)) {
-      let pending = 0,
-        uncertain = 0;
+      // Receipt timestamps survive process restarts. Only the cache uses monotonic time.
+      const sampledAt = this.wallClock();
+      const counts = { pending: 0, uncertain: 0, oldestPendingMs: null, unknownAge: 0 };
       for (const entry of entries.values()) {
-        if (entry.state === 'pending') pending++;
-        if (entry.state === 'uncertain') uncertain++;
+        if (entry.state === 'uncertain') counts.uncertain++;
+        if (entry.state !== 'pending') continue;
+        counts.pending++;
+        const stamp = entry.requestedAt ?? entry.at;
+        const started = typeof stamp === 'string' && stamp.length === 24 ? Date.parse(stamp) : NaN;
+        if (
+          !Number.isFinite(started) ||
+          started > sampledAt ||
+          new Date(started).toISOString() !== stamp
+        ) {
+          counts.unknownAge++;
+          continue;
+        }
+        counts.oldestPendingMs = Math.max(counts.oldestPendingMs ?? 0, sampledAt - started);
       }
-      this.#receipts = { at: now, pending, uncertain };
+      this.#receipts = { at: now, counts };
     }
     return {
       queue,
       coalesced: this.coalesced,
       disconnects: { ...this.#closed },
       catchUpMs: { upperBounds: [...bounds], counts: [...this.#counts] },
-      receipts: entries
-        ? { pending: this.#receipts.pending, uncertain: this.#receipts.uncertain }
-        : null
+      receipts: entries ? { ...this.#receipts.counts } : null
     };
   }
 }
