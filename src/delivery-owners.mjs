@@ -78,8 +78,6 @@ export class DeliveryOwners {
       !this.#pending.has(this.#observations.get(source))
     )
       this.invalidate(source);
-    const initial = this.#observe(source, read);
-    const original = await initial;
     const check = () => {
       if (!current())
         throw new HttpError(
@@ -88,6 +86,9 @@ export class DeliveryOwners {
           'owner_changed'
         );
     };
+    check();
+    const initial = this.#observe(source, read);
+    const original = await initial;
     check();
     if (this.#observations.get(source) !== initial) throw changed();
     if (expectedOwner !== undefined && (!original || original !== expectedOwner)) throw changed();

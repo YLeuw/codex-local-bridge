@@ -140,7 +140,12 @@ export class RoutedRpc extends EventEmitter {
     }
     const changed=id=>this.emit('routeChanged',id);hub.on('routeChanged',changed);this.bindings.push(()=>hub.off('routeChanged',changed));
     const snapshot=value=>this.emit('requestsSnapshot',value);hub.on('requestsSnapshot',snapshot);this.bindings.push(()=>hub.off('requestsSnapshot',snapshot));
-    const disconnected=()=>this.emit('disconnected');fallback.on('disconnected',disconnected);this.bindings.push(()=>fallback.off('disconnected',disconnected));
+    const disconnected=()=>{
+      invalidate(fallback);
+      this.emit('disconnected');
+    };
+    fallback.on('disconnected',disconnected);
+    this.bindings.push(()=>fallback.off('disconnected',disconnected));
   }
   get ready(){return this.fallback.ready;}
   get epoch(){return this.fallback.epoch;}
@@ -179,7 +184,15 @@ export class RoutedRpc extends EventEmitter {
     const read=()=>owner
       ? this.hub.request(owner,'account/read',{refreshToken:false},2500)
       : this.fallback.request('account/read',{refreshToken:false},2500);
-    return this.deliveryOwners.begin(source,read,()=>this.bindings.length>0 && this.epochFor(id)===epoch,options);
+    // The route can outlive a closing socket. The fallback epoch advances
+    // only after initialization, leaving a gap where its old value matches.
+    const current=()=>{
+      if(!this.bindings.length || this.epochFor(id)!==epoch)return false;
+      if(!owner)return !this.hub.routes.has(id) && this.fallback.ready===true;
+      return this.hub.routes.get(id)===owner && this.hub.owners.get(owner.id)===owner &&
+        owner.ws.readyState===WebSocket.OPEN;
+    };
+    return this.deliveryOwners.begin(source,read,current,options);
   }
   pendingRequests(){return this.hub.pendingRequests();}
   canRespond(id){const key=unscoped(id);return key?this.hub.owners.get(key[1])?.ws.readyState===WebSocket.OPEN:Boolean(this.fallback.ready);}
