@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
-import {uploadImage,imageLimit,configureUploadStorage,readUploadedImage} from './uploads.mjs';
+import {uploadImage,imageLimit,configureUploadStorage,readUploadedImage,checkAttachmentIds} from './uploads.mjs';
 import {UploadLifecycle} from './upload-lifecycle.mjs';
 import { ROOT, RUNTIME, loadConfig, secrets, readCredential, delay } from './config.mjs';
 import { connectBackend } from './backend.mjs';
@@ -10,7 +10,7 @@ import { BridgeService, checkId, limitOutput } from './service.mjs';
 import {nativeModels} from './model-settings.mjs';
 import {permissionSnapshot,updatePermissions} from './permission-settings.mjs';
 import { HttpError, Journal } from './journal.mjs';
-import { MessageScheduler, DEFAULT_TIME_ZONE } from './scheduler.mjs';
+import { MessageScheduler, DEFAULT_TIME_ZONE, deliverScheduled } from './scheduler.mjs';
 import { ThreadStreams } from './thread-streams.mjs';
 import {ChildStreams} from './child-streams.mjs';
 import {watchSavedState} from './saved-state-watch.mjs';
@@ -145,9 +145,7 @@ if(!restoreBlocked)try {
     ready: () => Boolean(service && rpc?.ready && !schedulerError),
     prepare:async job=>{await scheduledEditor.prepare(job);},
     receipt: id => journal.entries.get(id),
-    deliver: (job, requestId) => journal.run(requestId, `send:${job.threadId}`, {
-      requestId, text: job.text, mode: job.mode
-    }, () => service.send(job.threadId, { requestId, text: job.text, mode: job.mode }, {expectedOwner:job.ownerDigest}), { surface: 'scheduled_message' })
+    deliver: (job, requestId) => deliverScheduled(journal,service,job,requestId)
   });
   scheduler.on('changed', params => publish({ method: 'bridge/schedulesChanged', params }));
   scheduler.on('fault', error => { schedulerError = error.message; scheduler.stop(); console.error('Schedule storage error: ' + error.message); });
@@ -326,12 +324,18 @@ async function dispatchAction(req, method, url, getBody) {
   const scheduleMatch = /^\/api\/schedules\/([a-zA-Z0-9_-]+)\/(cancel|update)$/.exec(url.pathname);
   if (method === 'POST' && (url.pathname === '/api/schedules' || scheduleMatch)) {
     requireScheduler(); const b = await getBody(); let operation, action;
+    const verifyImages = async () => {
+      if (b.attachments === undefined) return;
+      for (const id of checkAttachmentIds(b.attachments))
+        await readUploadedImage(id,{cipher:storageCipher,allowRemote:false});
+    };
     if (!scheduleMatch) {
       requireBackend();
       checkId(b.threadId);
       operation = 'schedule:create';
       const sourceRpc = rpc;
       action = async () => {
+        await verifyImages();
         const dispatch = await sourceRpc.beginDelivery(b.threadId, {durable:true});
         const { thread } = await dispatch(() => sourceRpc.request('thread/read', {threadId:b.threadId, includeTurns:false}));
         return dispatch(ownerDigest => {
@@ -349,6 +353,7 @@ async function dispatchAction(req, method, url, getBody) {
       action = async () => {
         if (scheduleMatch[2] === 'cancel') return scheduleReceipt(scheduler.cancel(scheduleMatch[1], context));
         requireBackend();
+        await verifyImages();
         return scheduleReceipt(await scheduler.updateVerified(
           scheduleMatch[1], b, context, rpc, () => deviceAttribution.assertActiveActor(req.deviceActor)
         ));

@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { Temporal } from '@js-temporal/polyfill';
 import { HttpError } from './journal.mjs';
 import { checkId, checkText } from './service.mjs';
+import { checkAttachmentIds } from './uploads.mjs';
 
 export const DEFAULT_TIME_ZONE = 'Europe/Amsterdam';
 const STEER_GRACE_MS = 60000;
@@ -16,6 +17,18 @@ function listedJob(job) {
   return copy(visible);
 }
 export const deliveryId = id => `scheduled_${id}`;
+
+export function deliverScheduled(journal, service, job, requestId) {
+  const body = { requestId, text: job.text, mode: job.mode };
+  // Keep the original fingerprint for existing text-only receipts.
+  if (job.attachments !== undefined) {
+    const ids = checkAttachmentIds(job.attachments);
+    if (ids.length) body.attachments = ids;
+  }
+  return journal.run(requestId, `send:${job.threadId}`, body,
+    () => service.send(job.threadId, body, { expectedOwner: job.ownerDigest }),
+    { surface: 'scheduled_message' });
+}
 
 export function scheduleTime(local, zone = DEFAULT_TIME_ZONE, now = Date.now(), {immediate=false} = {}) {
   if (!immediate && (typeof local !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(local))) throw new HttpError(400, 'Choose a valid date and time.');
@@ -107,13 +120,17 @@ export class MessageScheduler extends EventEmitter {
     return copy(job);
   }
 
-  fields(input) {
-    checkId(input.threadId); checkText(input.text);
+  fields(input, priorAttachments = []) {
+    checkId(input.threadId);
+    const attachments = checkAttachmentIds(input.attachments === undefined ? priorAttachments : input.attachments);
+    if (!attachments.length || typeof input.text !== 'string' || input.text.trim() || input.text.length > 50000)
+      checkText(input.text);
     if (!['queue', 'steer'].includes(input.mode)) throw new HttpError(400, 'Choose Queue or Steer.');
     if(input.timing!==undefined&&!['now','custom'].includes(input.timing))throw new HttpError(400,'Choose a valid scheduling option.');
     return {
       threadId: input.threadId, threadTitle: String(input.threadTitle || 'Local chat').slice(0, 180),
       text: input.text, mode: input.mode,
+      ...(attachments.length || priorAttachments.length ? { attachments } : {}),
       ...scheduleTime(input.dueLocal, input.timeZone, this.now(),{immediate:input.timing==='now'})
     };
   }
@@ -146,7 +163,7 @@ export class MessageScheduler extends EventEmitter {
   update(id, input,context, verifiedOwner) {
     const previous = this.get(id);
     if (previous.status !== 'scheduled') throw new HttpError(409, 'This message has already started delivery and cannot be edited.');
-    const job = { ...previous, ...this.fields({ ...input, threadId: previous.threadId, threadTitle: previous.threadTitle }), updatedAt: new Date(this.now()).toISOString() };
+    const job = { ...previous, ...this.fields({ ...input, threadId: previous.threadId, threadTitle: previous.threadTitle }, previous.attachments), updatedAt: new Date(this.now()).toISOString() };
     if (!job.ownerDigest && verifiedOwner) job.ownerDigest = verifiedOwner;
     this.jobs.set(id, job);
     try { this.save(context); } catch (e) { this.jobs.set(id, previous); throw e; }

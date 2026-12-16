@@ -42,6 +42,12 @@ export function verifyScheduleAudit(audit,trustedPublicKey,checkpoint){
 // A single atomic file contains jobs and signed revisions: a crash cannot leave
 // an edited schedule with a separate, missing audit append. The private key is
 // deliberately separate and never returned through the API.
+// Text-only readers must refuse a pending image job instead of dispatching
+// its caption alone. Terminal jobs no longer require a new delivery reader.
+export function scheduleStoreVersion(jobs) {
+  return jobs.some(job => ['scheduled','dispatching'].includes(job.status) && job.attachments?.length) ? 3 : 2;
+}
+
 export class ScheduleStore{
   constructor(file,keyFile,{cipher,legacy=false}={}){this.file=file;this.keyFile=keyFile;this.cipher=cipher;this.legacy=legacy;this.loaded=false;this.events=[];this.hashes=Object.create(null);this.expected=null;}
   loadKey(){
@@ -68,7 +74,7 @@ export class ScheduleStore{
       this.write(saved,{kind:'legacy-baseline',source:'migration'});
       return {version:1,jobs:saved.jobs};
     }
-    if(saved.version!==2||!fs.existsSync(this.keyFile))fail();this.loadKey();
+    if(!Array.isArray(saved.jobs)||saved.version!==scheduleStoreVersion(saved.jobs)||!fs.existsSync(this.keyFile))fail();this.loadKey();
     const verified=verifyScheduleAudit(saved.audit,this.publicKey),hashes=jobHashes(saved.jobs);
     if(canonical(hashes)!==canonical(verified.hashes)||canonical(saved.jobs.map(job=>job.id))!==canonical(saved.audit.events.at(-1).order))fail();
     this.events=saved.audit.events;this.hashes=hashes;
@@ -88,7 +94,7 @@ export class ScheduleStore{
     const order=jobs.map(job=>job.id),body={sequence:this.events.length+1,previous:this.events.at(-1)?.hash||null,at:new Date().toISOString(),context:normalized(context),changes,order,stateHash:auditHash({hashes,order})};
     const hash=auditHash(body),entry={...body,hash,signature:crypto.sign(null,Buffer.from(hash,'hex'),this.privateKey).toString('hex')};
     const events=[...this.events,entry],audit={format:'codex-bridge-schedule-audit-v1',publicKey:this.publicKey,events,head:{sequence:entry.sequence,hash}};
-    const text=JSON.stringify({version:2,jobs,audit},null,2),temporary=this.file+'.'+crypto.randomUUID()+'.tmp';
+    const text=JSON.stringify({version:scheduleStoreVersion(jobs),jobs,audit},null,2),temporary=this.file+'.'+crypto.randomUUID()+'.tmp';
     const output=this.cipher?this.cipher.seal(Buffer.from(text),'file:'+this.file.split(/[\\/]/).at(-1)):Buffer.from(text);
     const fd=fs.openSync(temporary,'wx',0o600);
     try{fs.writeFileSync(fd,output);fs.fsyncSync(fd);}finally{fs.closeSync(fd);}

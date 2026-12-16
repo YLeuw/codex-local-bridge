@@ -817,17 +817,31 @@ function scheduleExplanation() {
     : 'Steer the response running at delivery time. It is not sent if the chat is idle, live control is unavailable, or the PC is over a minute late.';
 }
 let scheduleResetVersion=0;
+function scheduleImageLabel(ids) {
+  return ids.length === 1 ? '1 image attached' : ids.length + ' images attached';
+}
 function openSchedule(job = null) {
   scheduleResetVersion++;
   const threadId = job?.threadId || state.threadId;
   if (!threadId) return;
+  const media = job ? (job.attachments ?? []) : attachments.ids();
+  if (!job && (attachments.uploading() || media.some(id => !id))) {
+    notice('Wait for your photos to finish uploading before scheduling.', true);
+    return;
+  }
   if ($('schedules-dialog').open) $('schedules-dialog').close();
   const timeZone = job?.timeZone || (state.status?.timeZoneConfigured ? state.status.timeZone : suggestedScheduleZone(state.status?.timeZone || 'UTC'));
   const now = new Date(Date.now() + (state.clockOffset || 0));
   scheduleDraft = { threadId, id:job?.id || null, timeZone, composerText:job ? null : $('message').value };
   $('schedule-heading').textContent = job?.needsAccountReview ? 'Review scheduled message' : job ? 'Edit scheduled message' : 'Schedule a message';
   $('schedule-chat').textContent = job?.threadTitle || state.detail?.thread.name || state.detail?.thread.preview || 'Local chat';
-  $('schedule-message').value = job?.text || $('message').value;
+  scheduleDraft.attachments = [...media];
+  scheduleDraft.session = composerDrafts.current;
+  scheduleDraft.version = composerDrafts.current?.changeVersion;
+  $('schedule-message').value = job?.text ?? $('message').value;
+  $('schedule-message').required = !media.length;
+  $('schedule-images').hidden = !media.length;
+  $('schedule-images').textContent = media.length ? scheduleImageLabel(media) : '';
   $('schedule-time').value = job?.dueLocal || localScheduleValue(new Date(now.getTime()+5*60000),timeZone);
   $('schedule-time').min = localScheduleValue(now,timeZone);
   $('schedule-time').max = scheduleMaximum(now,timeZone);
@@ -884,10 +898,17 @@ $('schedule-form').addEventListener('submit', async e => {
   try {
     if($('schedule-when').value!=='now'&&$('schedule-time').value>$('schedule-time').max)throw Error('Schedule messages no more than one month ahead.');
     const endpoint = draft.id ? `/api/schedules/${draft.id}/update` : '/api/schedules';
-    await api(endpoint, { requestId:id(), threadId:draft.threadId, text:$('schedule-message').value, mode:$('schedule-mode').value, dueLocal:$('schedule-time').value, timeZone:draft.timeZone, timing:$('schedule-when').value==='now'?'now':'custom' });
+    await api(endpoint, { requestId:id(), threadId:draft.threadId, text:$('schedule-message').value, mode:$('schedule-mode').value,
+      ...(draft.attachments.length ? {attachments:draft.attachments} : {}),
+      dueLocal:$('schedule-time').value, timeZone:draft.timeZone, timing:$('schedule-when').value==='now'?'now':'custom' });
     $('schedule-dialog').close();
-    if (!draft.id && draft.threadId === state.threadId && $('message').value === draft.composerText) {
-      $('message').value = ''; renderHeader();
+    if (!draft.id && draft.threadId === state.threadId && $('message').value === draft.composerText &&
+        draft.session === composerDrafts.current && draft.version === composerDrafts.current?.changeVersion &&
+        JSON.stringify(attachments.ids()) === JSON.stringify(draft.attachments)) {
+      attachments.clear(draft.attachments);
+      $('message').value = '';
+      composerDrafts.touch();
+      renderHeader();
     }
     await refreshSchedules(); $('scheduled-panel').open = true;
     notice(draft.id ? 'Scheduled message updated.' : 'Message scheduled on your PC.');
@@ -907,6 +928,7 @@ function renderSchedules(container, jobs, global = false) {
     const label = job.needsAccountReview ? 'On hold · Check account' :
       job.waitingForEditor ? 'Waiting for VS Code…' : job.waitingForPc ? 'Waiting for PC' : ({ scheduled:'Scheduled', dispatching:'Delivering…', delivered:job.mode === 'queue' ? 'Queued' : 'Steered', failed:'Not delivered', unknown:'Delivery uncertain', cancelled:'Cancelled' }[job.status] || job.status);
     card.append(el('p','schedule-status',label),el('p','',job.text.length > 200 ? job.text.slice(0,200)+'…' : job.text));
+    if (job.attachments?.length) card.append(el('p','muted',scheduleImageLabel(job.attachments)));
     if (job.text.length > 200) { const details = el('details'); details.append(el('summary','','Full message'),el('pre','',job.text)); card.append(details); }
     if (job.error) card.append(el('p','schedule-error',job.error));
     if (job.needsAccountReview) card.append(el('p','muted','This older schedule has no saved account. Review it before it can run.'));

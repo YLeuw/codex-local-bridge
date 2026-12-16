@@ -88,6 +88,41 @@ async function fixture(t, { actualRuntime = false, composerReader = false } = {}
       })
   };
 }
+test('a pending image schedule refuses a text-only recovery target without changing protected data', async (t) => {
+  const f = await fixture(t);
+  const { ScheduleStore } = await import('../src/schedule-integrity.mjs');
+  const { inspectTargetReceipts } = await import('../scripts/receipt-compatibility-probe.mjs');
+  await fs.writeFile(path.join(f.data, 'storage-key.dpapi'), key);
+  const file = path.join(f.data, 'schedules.json');
+  const cipher = new StorageCipher(key);
+  const store = new ScheduleStore(file, path.join(f.data, 'schedule-signing-key.pem'), { cipher });
+  const job = {
+    id: 'scheduled_image',
+    status: 'scheduled',
+    text: 'synthetic caption',
+    mode: 'queue',
+    attachments: ['12345678-1000-4000-8000-123456789abc']
+  };
+  store.write({ jobs: [job] });
+  const before = await fs.readFile(file);
+  await assert.rejects(inspectTargetReceipts({ ...f, protect: protector }), /compatibility/i);
+  assert.deepEqual(await fs.readFile(file), before);
+  assert.equal(
+    (
+      await inspectTargetReceipts({
+        ...f,
+        payload: fileURLToPath(new URL('../', import.meta.url)),
+        protect: protector
+      })
+    ).compatible,
+    true
+  );
+  assert.deepEqual(await fs.readFile(file), before);
+  assert.deepEqual(store.read().jobs, [job]);
+  store.write({ jobs: [{ ...job, status: 'cancelled' }] });
+  assert.equal((await inspectTargetReceipts({ ...f, protect: protector })).compatible, true);
+});
+
 const protector = (bytes) => Buffer.from(bytes);
 
 async function pendingIntent(f, { dpapi = false } = {}) {

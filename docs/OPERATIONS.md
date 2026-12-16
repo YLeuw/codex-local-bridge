@@ -95,6 +95,10 @@ Older schedules without a saved account appear under **Schedules** as **On hold*
 
 Sign in to the intended Codex workspace on the PC. Select **Review schedule** and check the message, Queue or Steer, and the time. For a missed time choose **Now** or pick a future time. Select **Schedule with current account** to save. You can also cancel a pending schedule with Codex offline.
 
+To schedule photos, attach up to four images in the chat and wait for uploads to finish. Open **Schedule** and check the image count. A caption is optional. Editing the time or caption keeps the photos. To replace them, cancel the pending schedule and create a new one. If a photo becomes unavailable, delivery fails before submitting the caption.
+
+Pending and dispatching photo schedules require schedule storage version 3. Keep an image-capable recovery build available while they exist. Once no photo job is pending or dispatching, the normal signed save uses version 2 again. Other compatibility checks still apply. Never edit the schedule file to downgrade it.
+
 The scheduler offers **Now**, **Usage Reset**, and a custom date and time. The reset shortcut uses the next reported usage-window reset; if multiple limits are exhausted, it waits until all exhausted limits reset. If usage is unavailable, choose a custom time. New and edited schedules are limited to one calendar month ahead in the displayed time zone. Existing saved schedules are retained.
 
 Scheduled Queue messages remain stored if the laptop is off or disconnected. Once Windows is running, you are signed in, and Bridge's background recovery starts, overdue Queue messages catch up in due-time order. Bridge opens Microsoft VS Code and requests the scheduled conversation before submitting the message. An existing native owner is reused, and an editor-start failure leaves the message pending with a visible explanation.
