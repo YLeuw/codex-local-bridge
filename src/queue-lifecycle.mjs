@@ -3,6 +3,15 @@ import { EventEmitter } from 'node:events';
 import { queueRowHash } from './journal.mjs';
 /** @typedef {import('./lifecycle-contracts.js').QueuePorts} QueuePorts */
 
+/** @param {Set<string>} seen @param {string|null|undefined} next */
+function continuation(seen, next) {
+  if (next == null) return;
+  if (typeof next !== 'string' || !next || seen.has(next) || seen.size >= 100)
+    throw Error('Invalid recovery continuation');
+  seen.add(next);
+  return next;
+}
+
 // Owns queue intent and deadlines; agent execution stays behind the supplied RPC.
 export class QueueLifecycle extends EventEmitter {
   /** @param {QueuePorts} ports */
@@ -353,11 +362,10 @@ export class QueueLifecycle extends EventEmitter {
     if (this.disposed) return;
     if (!accepted.size && !nativeFailures.size) return;
     const inspected = new Set();
-    /** @param {string} id @param {boolean} observeQueue */
-    const inspect = async (id, observeQueue) => {
-      const intentVersion = this.queueIntentVersions.get(id) || 0;
+    /** @param {string} id @param {boolean} observeQueue @param {boolean} loaded @param {()=>boolean} current */
+    const inspect = async (id, observeQueue, loaded, current) => {
       try {
-        if (observeQueue) {
+        if (loaded && observeQueue) {
           try {
             await this.attach(id);
           } catch (error) {
@@ -377,7 +385,7 @@ export class QueueLifecycle extends EventEmitter {
           sortDirection: 'desc',
           itemsView: 'notLoaded'
         });
-        if (this.disposed || (this.queueIntentVersions.get(id) || 0) !== intentVersion) return;
+        if (!current()) return;
         const latest = data[0],
           intent = intents.get(id),
           explicitResume =
@@ -400,7 +408,7 @@ export class QueueLifecycle extends EventEmitter {
           this.advanceQueue(id);
         }
       } catch (error) {
-        if (this.disposed || (this.queueIntentVersions.get(id) || 0) !== intentVersion) return;
+        if (!current()) return;
         this.pauseQueue(id);
         this.emit('event', {
           method: 'bridge/queueDeferred',
@@ -411,6 +419,56 @@ export class QueueLifecycle extends EventEmitter {
         });
       }
     };
+    // Recovery can find a receipt on any page. This only re-arms observation.
+    // Activation still reads the current head and checks that row's own account.
+    /** @param {string} id @param {boolean} loaded */
+    const recoverOne = async (id, loaded) => {
+      if (inspected.has(id) || (!accepted.has(id) && !nativeFailures.has(id))) return;
+      inspected.add(id);
+      const intent = this.queueIntentVersions.get(id) || 0;
+      const owner = this.rpc.epochFor?.(id) ?? this.rpc.epoch;
+      const current = () =>
+        !this.disposed &&
+        (this.queueIntentVersions.get(id) || 0) === intent &&
+        (this.rpc.epochFor?.(id) ?? this.rpc.epoch) === owner;
+      const ids = accepted.get(id);
+      let found = false;
+      if (ids) {
+        const seen = new Set();
+        /** @type {string|null|undefined} */
+        let cursor;
+        try {
+          do {
+            const page = await this.rpc.request('thread/queue/list', {
+              threadId: id,
+              limit: 50,
+              ...(cursor ? { cursor } : {})
+            });
+            if (!current()) return;
+            found = page.data.some((row) => ids.has(row.id));
+            if (found) break;
+            cursor = continuation(seen, page.nextCursor);
+          } while (cursor);
+        } catch {
+          if (!current()) return;
+          this.pauseQueue(id);
+          this.emit('event', {
+            method: 'bridge/queueDeferred',
+            params: {
+              threadId: id,
+              message: 'Could not verify the saved queue. Its messages remain paused.'
+            }
+          });
+          return;
+        }
+      }
+      if (!found && !nativeFailures.has(id)) return;
+      if (loaded && found && this.config.nativeServerQueue === true)
+        this.editorHosts?.observeServerQueue?.(id).catch(() => {});
+      // A native queue may outlive its editor. Read history passively in that case.
+      await inspect(id, found, loaded, current);
+    };
+    const loadedPages = new Set();
     /** @type {string|null|undefined} */
     let cursor;
     do {
@@ -418,55 +476,13 @@ export class QueueLifecycle extends EventEmitter {
       const page = await this.rpc.request('thread/loaded/list', { cursor, limit: 100 });
       for (const id of page.data) {
         if (this.disposed) return;
-        if (!accepted.has(id) && !nativeFailures.has(id)) continue;
-        const intentVersion = this.queueIntentVersions.get(id) || 0;
-        let observeQueue = false;
-        if (accepted.has(id)) {
-          try {
-            const queue = await this.rpc.request('thread/queue/list', { threadId: id, limit: 50 });
-            observeQueue = queue.data.some((row) => accepted.get(id)?.has(row.id));
-          } catch {
-            if (!this.disposed && (this.queueIntentVersions.get(id) || 0) === intentVersion)
-              this.pauseQueue(id);
-            continue;
-          }
-        }
-        if (this.disposed || (this.queueIntentVersions.get(id) || 0) !== intentVersion) continue;
-        if (!observeQueue && !nativeFailures.has(id)) continue;
-        if (observeQueue) this.acceptedQueueThreads.add(id);
-        if (observeQueue && this.config.nativeServerQueue === true)
-          this.editorHosts?.observeServerQueue?.(id).catch(() => {});
-        inspected.add(id);
-        await inspect(id, observeQueue);
+        await recoverOne(id, true);
       }
-      cursor = page.nextCursor;
+      cursor = continuation(loadedPages, page.nextCursor);
     } while (cursor);
-    // Native failure rows can outlive an editor window. Read their latest
-    // saved turn passively; never attach a new writer merely to recover them.
-    for (const id of new Set([...nativeFailures, ...accepted.keys()]))
-      if (!inspected.has(id)) {
-        if (this.disposed) return;
-        const intentVersion = this.queueIntentVersions.get(id) || 0;
-        let observeQueue = false;
-        if (accepted.has(id)) {
-          try {
-            const queue = await this.rpc.request('thread/queue/list', { threadId: id, limit: 50 });
-            observeQueue = queue.data.some((row) => accepted.get(id)?.has(row.id));
-          } catch {
-            if (!this.disposed && (this.queueIntentVersions.get(id) || 0) === intentVersion)
-              this.pauseQueue(id);
-            continue;
-          }
-        }
-        if (this.disposed || (this.queueIntentVersions.get(id) || 0) !== intentVersion) continue;
-        if (!observeQueue && !nativeFailures.has(id)) continue;
-        // Native-owned queues may be absent from the shared loaded-thread list.
-        // Verify their latest turn passively; no new writer is acquired here.
-        await inspect(id, false);
-        if (observeQueue && !this.pausedQueues.has(id)) {
-          this.waitingQueues.add(id);
-          this.advanceQueue(id);
-        }
-      }
+    for (const id of new Set([...nativeFailures, ...accepted.keys()])) {
+      if (this.disposed) return;
+      await recoverOne(id, false);
+    }
   }
 }
