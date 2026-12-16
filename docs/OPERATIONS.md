@@ -25,9 +25,13 @@ All six runs preserved event continuity. The median number of tool updates ahead
 
 ### Overload recovery
 
+Each phone connection has two outbound budgets. At most 64 records and 32 MiB of serialized plaintext can be waiting for or undergoing encryption. The writer separately tracks up to 64 records until their local send callbacks finish. It checks both the socket buffer and outstanding write bytes against 4 MiB. A single record can take either byte count over that threshold. Another write during that overage closes the affected connection. Other viewers have separate budgets.
+
+Stop shares the reply queue with Queue and other completed calls. Once its reply is ready, it waits for the active encryption and the replies already ahead of it. At most one waiting event intervenes per four consecutive replies. This is a scheduling rule, not a time guarantee. Data already written to the network cannot be overtaken. A local write callback releases capacity without confirming delivery on the phone.
+
 An overloaded phone connection can close and reconnect to refresh its view. Closing that connection does not stop local Codex work. An uncertain control is not automatically repeated; reconcile its original receipt before deciding whether to send another action.
 
-Encrypted channels admit at most 64 outstanding encryptions and 32 MiB of serialized plaintext, including the active encryption. A supported 16 MiB image still fits. These limits do not describe total process memory: serialization, ciphertext and socket buffers have separate lifetimes. The phone server also checks socket pressure immediately before writing encrypted output, allowing one large record before closing an overloaded connection.
+A supported 16 MiB image still fits. Total process memory also includes serialization, ciphertext and socket buffers with separate lifetimes. The [writer tests](../test/live-writer-budget.test.mjs) hold callbacks on one connection and verify continued delivery to another.
 
 ## Planning and safety reviews
 

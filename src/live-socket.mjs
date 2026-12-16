@@ -31,12 +31,26 @@ export function installLiveSocket(server,{validate,authorized,clients,threadStre
     const handshakeDeadline=setTimeout(()=>{if(channel&&!channel.ready)ws.close(1008,'Handshake timeout');},5000);
     handshakeDeadline.unref();
     let pendingRefresh;
+    let writing = 0, writingBytes = 0;
     // Permission may expire while dispatch or encryption is pending. Closing
     // here affects only the viewer. A committed action keeps its receipt.
     const write = (data, signInRequired) => {
       if (ws.readyState !== WebSocket.OPEN) return;
       if (!signInRequired && !authorized(req)) return ws.close(1008,'Phone access expired');
-      ws.send(data);
+      // bufferedAmount can drain before the write callbacks run. Account
+      // until completion, allowing one final large record across the limit.
+      if (writing >= 64 || writingBytes > 4 * 1024 * 1024) {
+        ws.close(1013,'Live stream pressure');
+        return;
+      }
+      const size = typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+      writing++;
+      writingBytes += size;
+      ws.send(data, error => {
+        writing--;
+        writingBytes -= size;
+        if (error && ws.readyState === WebSocket.OPEN) ws.terminate();
+      });
     };
     const send = (frame, signInRequired=false) => {
       if (ws.readyState !== WebSocket.OPEN) return;
