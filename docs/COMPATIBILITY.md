@@ -47,6 +47,8 @@ The Linux pull request job runs [two WebSocket clients](../scripts/check-shared-
 
 This tests clients that started together on one server. It cannot establish that an existing VS Code session accepts another writer. Keep editor-owned chats on their original connection. A transport check does not enable queue editing, draft writes or native reviews.
 
+The [queue fixture](../scripts/shared-queue-fixture.mjs) checks both directions of change notification, identity across pages, caption edits, PNG bytes, input metadata, reordering and deletion. It exercises 51 rows to cross a 50-row page boundary. That is a tested size, not a capacity limit. Ignoring an acknowledgment must lead to reconciliation by the original caller ID. Only a completed turn and a matching history entry count as execution. The second client also answers a Plan question, and the local provider must receive the answer.
+
 ## Using the phone alongside VS Code
 
 When no chat is selected, the home screen shows pending questions and approvals from connected/loaded chats and previously observed saved questions. If exactly one chat has a new, undismissed request, it opens automatically. An incomplete check is shown rather than treated as an empty result. Returning to the chat list does not repeatedly reopen the same question.

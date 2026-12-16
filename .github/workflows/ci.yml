@@ -144,9 +144,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          status=0
           while IFS= read -r version; do
-            node scripts/check-shared-transport.mjs "$version"
+            node scripts/check-shared-transport.mjs "$version" || status=1
           done < "$RUNNER_TEMP/declared-targets.txt"
+          exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: upstream-${{ matrix.os }}
