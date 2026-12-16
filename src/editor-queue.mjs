@@ -3,6 +3,7 @@ import {watch,readdirSync,existsSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
 import {EventEmitter} from 'node:events';
+import {isDeepStrictEqual} from 'node:util';
 
 // Codex marks queued work as interrupted when Stop pauses a response. That is
 // paused work, not permission to retry it through another sending path.
@@ -12,6 +13,46 @@ const nativeSendFailure=row=>typeof row?.pausedReason==='string'&&!!row.pausedRe
 // Mirror public submissions without writing native storage. Confirmed failures
 // can be handed to the app-server queue by NativeQueueFallback.
 export class EditorQueue extends EventEmitter {
+  #origins = new WeakMap();
+  // The initial file contents predate our account observation. Only a new
+  // waiting row in a known profile can establish an automatic recovery owner.
+  rememberInsertions(file, data) {
+    const previous = this.raw.get(file);
+    if (!previous || this.errors.has(file) || !this.captureOwner) return;
+    for (const [id, rows] of Object.entries(data)) {
+      if (!Array.isArray(rows) || !/^[\w-]{1,120}$/.test(id)) continue;
+      const before = Array.isArray(previous[id]) ? previous[id] : [];
+      const known = new Map(before.map(row => [row.id, row]));
+      if (known.size !== before.length || new Set(rows.map(row=>row.id)).size !== rows.length) continue;
+      for (const row of rows) {
+        const old = known.get(row.id);
+        if (!old) {
+          if (!row.pausedReason) this.#origins.set(row, this.captureOwner(id));
+          continue;
+        }
+        const proof = this.#origins.get(old);
+        if (!proof || (row.pausedReason && !nativeSendFailure(row))) continue;
+        const {pausedReason:priorReason,...prior}=old;
+        const {pausedReason:nextReason,...next}=row;
+        if (isDeepStrictEqual(prior,next)) this.#origins.set(row,proof);
+      }
+    }
+  }
+  async failedOwner(id,row) {
+    const scope = await this.scope(id);
+    if (!scope || !this.raw.get(scope.file)?.[id]?.includes(row)) return null;
+    return this.#origins.get(row) ?? null;
+  }
+  stillFailed(id,row,reviewedRevision) {
+    if(this.closed || this.errors.size) return false;
+    const profiles=[...this.raw].filter(([,data])=>Array.isArray(data[id])&&data[id].length);
+    if(profiles.length!==1)return false;
+    const [file,data]=profiles[0];
+    const current=data[id].filter(item=>item.id===row.id);
+    if(current.length!==1 || !nativeSendFailure(current[0]) || !isDeepStrictEqual(row,current[0]))return false;
+    if(reviewedRevision)return this.revisions.get(file)?.get(id)===reviewedRevision;
+    return this.#origins.has(row) && this.#origins.get(current[0])===this.#origins.get(row);
+  }
   constructor(files=[]){
     super();this.files=new Map();this.raw=new Map();this.watchers=new Map();this.revisions=new Map();this.pending=new Map();this.errors=new Map();this.closed=false;
     this.ready=Promise.allSettled(files.map(file=>this.add(file)));
@@ -57,6 +98,7 @@ export class EditorQueue extends EventEmitter {
         }));
         if(items.length)next.set(threadId,items);
       }
+      this.rememberInsertions(file,data);
       this.files.set(file,next);
       this.raw.set(file,data);
       this.revisions.set(file,revisions);

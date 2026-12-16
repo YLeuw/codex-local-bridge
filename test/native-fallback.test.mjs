@@ -92,6 +92,23 @@ test('native admission using server permission defaults can fall back but captur
  for(const selection of [{usePermissionSelection:true},{usePermissionSelection:true,permissionSelection:{kind:'custom'}},{usePermissionSelection:true,permissionSelection:{kind:'server-default'},permissionProfileId:'captured-profile'},{shouldSendPermissionOverrides:true,permissionSelection:{kind:'server-default'}}])await assert.rejects(service.fallbackNative('thread',{...row,submissionOptions:selection}),/preserve its permission selection/);
  assert.equal(rpc.calls.filter(call=>call.method==='thread/queue/add').length,1);
 });
+test('a later queue page prevents duplicate native recovery and a cursor loop leaves the row alone',async t=>{
+  for(const loop of [false,true]){
+    const {row,rpc,service}=fixture(),base=rpc.request;
+    t.after(()=>service.dispose());
+    let pages=0;
+    rpc.request=async(method,params)=>{
+      if(method!=='thread/queue/list')return base(method,params);
+      pages++;
+      return !params.cursor||loop?{data:[],nextCursor:'later'}:
+        {data:[{id:'existing',clientUserMessageId:row.id}]};
+    };
+    if(loop)await assert.rejects(service.fallbackNative('thread',row),/queue/i);
+    else assert.equal((await service.fallbackNative('thread',row)).queuedId,'existing');
+    assert.equal(pages,2);
+    assert.equal(rpc.calls.some(call=>call.method==='thread/queue/add'),false);
+  }
+});
 test('already delivered identities are not enqueued again',async()=>{
   const {row,rpc,service}=fixture(),base=rpc.request;
   rpc.request=async(m,p)=>m==='thread/turns/list'?{data:[{items:[{type:'userMessage',clientId:row.id}]}]}:base(m,p);
