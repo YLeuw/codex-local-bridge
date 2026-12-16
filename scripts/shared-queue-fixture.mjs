@@ -147,6 +147,25 @@ export async function activeQueue({ a, b, threadId, turnId, cwd, report, join })
   report(
     'an ignored acknowledgment reconciled once after reconnect without disturbing active work'
   );
+  // The Bridge recovery reader requests 50 at a time. Put the only tracked
+  // submission just past that boundary and verify it through another client.
+  const expectedRows = [];
+  for (let i = 0; i < 51; i++) expectedRows.push(await add(a, threadId, [text('Capacity ' + i)]));
+  const head = await b.rpc('thread/queue/list', { threadId, limit: 50 });
+  requireResult(head.data.length === 50 && Boolean(head.nextCursor), 'missing queue continuation');
+  const tail = await b.rpc('thread/queue/list', { threadId, limit: 50, cursor: head.nextCursor });
+  requireResult(
+    tail.data.length === 1 &&
+      !tail.nextCursor &&
+      [...head.data, ...tail.data].every((row, i) => matches(row, expectedRows[i])),
+    'wrong queue continuation'
+  );
+  for (const row of expectedRows) {
+    const result = await b.rpc('thread/queue/delete', { threadId, queuedSubmissionId: row.id });
+    requireResult(result.deleted, 'capacity row removal failed');
+  }
+  requireResult((await list(a, threadId)).length === 0, 'capacity queue did not drain');
+  report('51 active-turn submissions retained order across the 50-row recovery boundary');
 }
 
 export async function idleQueue({ a, b, threadId, report }) {

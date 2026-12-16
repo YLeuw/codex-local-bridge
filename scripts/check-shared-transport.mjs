@@ -17,6 +17,8 @@ const provider = http.createServer();
 let phase = 'setup';
 let calls = 0;
 let proposeEdit = false;
+let askQuestion = false;
+let sawAnswer = false;
 const stopping = Promise.withResolvers();
 const finish = Promise.withResolvers();
 const waiting = Promise.withResolvers();
@@ -34,7 +36,10 @@ async function listen(server) {
   return server.address().port;
 }
 provider.on('request', async (req, res) => {
-  req.resume();
+  const body = [];
+  for await (const chunk of req) body.push(chunk);
+  if (phase === 'question' && !askQuestion && Buffer.concat(body).includes('Synthetic choice'))
+    sawAnswer = true;
   if (req.method !== 'POST' || !req.url.endsWith('/responses')) {
     res.writeHead(404).end();
     return;
@@ -42,6 +47,8 @@ provider.on('request', async (req, res) => {
   const n = ++calls;
   const edit = proposeEdit;
   proposeEdit = false;
+  const question = askQuestion;
+  askQuestion = false;
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const send = (type, fields) =>
     res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n');
@@ -56,25 +63,45 @@ provider.on('request', async (req, res) => {
     await finish.promise;
   }
   if (res.destroyed) return;
-  const item = edit
+  const item = question
     ? {
         type: 'function_call',
-        id: 'fc_1',
-        call_id: 'call_1',
-        name: 'exec_command',
-        arguments: JSON.stringify({ cmd: 'touch declined.txt' })
+        id: 'fc_2',
+        call_id: 'call_2',
+        name: 'request_user_input',
+        arguments: JSON.stringify({
+          questions: [
+            {
+              id: 'choice',
+              header: 'Example',
+              question: 'Pick an option',
+              options: [
+                { label: 'First', description: 'First option' },
+                { label: 'Second', description: 'Second option' }
+              ]
+            }
+          ]
+        })
       }
-    : {
-        type: 'message',
-        id: 'msg_' + n,
-        role: 'assistant',
-        content: [{ type: 'output_text', text: 'Synthetic reply', annotations: [] }]
-      };
+    : edit
+      ? {
+          type: 'function_call',
+          id: 'fc_1',
+          call_id: 'call_1',
+          name: 'exec_command',
+          arguments: JSON.stringify({ cmd: 'touch declined.txt' })
+        }
+      : {
+          type: 'message',
+          id: 'msg_' + n,
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Synthetic reply', annotations: [] }]
+        };
   send('response.output_item.added', {
     output_index: 0,
-    item: edit ? { ...item, arguments: '' } : { ...item, content: [] }
+    item: edit || question ? { ...item, arguments: '' } : { ...item, content: [] }
   });
-  if (edit)
+  if (edit || question)
     send('response.function_call_arguments.delta', {
       output_index: 0,
       item_id: item.id,
@@ -367,6 +394,28 @@ async function probe() {
   phase = 'idle queue';
   finish.resolve();
   await idleQueue({ a, b: c, threadId, report });
+  phase = 'question';
+  askQuestion = true;
+  const plan = await a.rpc('turn/start', {
+    threadId,
+    input: input('Synthetic question'),
+    collaborationMode: { mode: 'plan', settings: { model: 'gpt-5.1-codex' } }
+  });
+  const request = await c.take(
+    (f) =>
+      f.method === 'item/tool/requestUserInput' &&
+      f.params.threadId === threadId &&
+      f.params.turnId === plan.turn.id,
+    'plan question'
+  );
+  check(request.params.questions[0].id === 'choice', 'wrong question');
+  c.send({ id: request.id, result: { answers: { choice: { answers: ['Synthetic choice'] } } } });
+  const answered = await a.take(
+    (f) => f.method === 'turn/completed' && f.params.turn.id === plan.turn.id,
+    'question completion'
+  );
+  check(answered.params.turn.status === 'completed' && sawAnswer, 'answer not consumed');
+  report('the second client answered a Plan question and the provider received the answer');
 }
 try {
   await probe();
