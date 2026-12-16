@@ -9,6 +9,7 @@ import path from 'node:path';
 import { spawn, execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
+import { activeQueue, idleQueue } from './shared-queue-fixture.mjs';
 
 const loopback = '127.0.0.1';
 const clients = new Set();
@@ -287,6 +288,13 @@ async function probe() {
   // response open so client B can join a real, materialized running turn.
   phase = 'join running turn';
   await resume(b);
+  phase = 'active queue';
+  const join = async (name) => {
+    const client = await connect(url, token, name);
+    await resume(client);
+    return client;
+  };
+  await activeQueue({ a, b, threadId, turnId: turn.id, cwd, report, join });
   phase = 'concurrent control';
   const [steer, read] = await Promise.all([
     b.rpc('turn/steer', { threadId, expectedTurnId: turn.id, input: input('Synthetic steer') }),
@@ -356,6 +364,9 @@ async function probe() {
   );
   check(stopped.params.turn.status === 'interrupted', 'wrong interrupt status');
   report('reconnected client stopped the exact running turn and the first observed interruption');
+  phase = 'idle queue';
+  finish.resolve();
+  await idleQueue({ a, b: c, threadId, report });
 }
 try {
   await probe();
