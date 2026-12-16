@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { canonical, ScheduleStore } from './schedule-integrity.mjs';
+import { ReceiptHead } from './receipt-head.mjs';
 import { readReceiptFile } from './receipt-store.mjs';
 import { logMagic, readProtectedLog } from './protected-logging.mjs';
 import { verifyDeviceAudit } from './device-attribution.mjs';
@@ -24,6 +25,7 @@ const stateFiles = new Set([
   'access-token',
   'backend-token',
   'receipts.jsonl',
+  'receipt-head.cbe',
   'schedules.json',
   'schedule-signing-key.pem',
   'schedules.json.unsigned-backup',
@@ -358,6 +360,7 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
   if (
     manifest.files.some(
       (entry) =>
+        entry.name === 'receipt-head.cbe' ||
         entry.name === 'composer-intents.cbe' ||
         entry.name.startsWith('drafts/') ||
         protectedWorkRecord(entry.name)
@@ -383,9 +386,18 @@ export async function verifyStateBackup(backup, trustedPublicKey, { cipher } = {
           throw Error('Protected backup contains a plaintext downgrade.');
       }
   }
-  readReceiptFile(path.join(backup, 'receipts.jsonl'), {
-    cipher: manifest.protection ? cipher : undefined
+  const receiptFile = path.join(backup, 'receipts.jsonl');
+  const receiptState = readReceiptFile(receiptFile, {
+    cipher: manifest.protection ? cipher : undefined,
+    withPrevious: true
   });
+  if (
+    manifest.files.some((entry) => entry.name === 'receipt-head.cbe') ||
+    (manifest.files.some((entry) => entry.name === 'storage-policy.json') &&
+      JSON.parse(await fs.readFile(path.join(backup, 'storage-policy.json'), 'utf8'))
+        .receiptHead !== undefined)
+  )
+    new ReceiptHead(receiptFile, cipher).verify(receiptState);
   if (manifest.files.some((entry) => entry.name === 'composer-intents.cbe'))
     readComposerIntents(path.join(backup, 'composer-intents.cbe'), { cipher });
   const schedules = new ScheduleStore(

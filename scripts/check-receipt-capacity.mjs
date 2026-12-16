@@ -30,7 +30,7 @@ function* records() {
 if (process.argv[2] === '--sample') {
   const cipher = new StorageCipher(fs.readFileSync(0));
   const started = performance.now();
-  const journal = new Journal(file, { cipher, autoCompact: false });
+  const journal = new Journal(file, { cipher, autoCompact: false, checkpoint: true });
   const readMs = performance.now() - started;
   const peakMiB = process.resourceUsage().maxRSS / 1024;
   assert.equal(journal.entries.size, count);
@@ -52,6 +52,10 @@ if (process.argv[2] === '--sample') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-capacity-'));
   try {
     const key = randomBytes(32);
+    fs.writeFileSync(
+      path.join(root, 'storage-policy.json'),
+      JSON.stringify({ keyId: new StorageCipher(key).keyId.toString('hex') })
+    );
     const bytes = await writeReceiptSnapshot(path.join(root, file), records(), {
       cipher: new StorageCipher(key)
     });

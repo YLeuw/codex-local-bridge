@@ -4,7 +4,11 @@ Use this guide to diagnose a local installation, update it safely, manage its da
 
 ## When a receipt cannot be saved
 
-Compaction checks the current receipt file against the running writer before replacement and checks the installed snapshot before accepting more writes. A failed replacement can leave the original intact. If the writer cannot verify that original, it blocks new delivery. Preserve the file and reconcile uncertain actions before recovery. Never truncate the journal to make it readable. A complete older prefix can still look valid after a restart without an independent checkpoint.
+The first protected startup takes the current readable journal as its baseline. The Bridge records the length, record count and encrypted chain fingerprint in `receipt-head.cbe`. Each pending action must reach both files before dispatch. A restart can recover one authenticated append that reached disk before its checkpoint, or either verified side of an interrupted compaction.
+
+If startup reports a receipt checkpoint mismatch, preserve `receipts.jsonl`, `receipt-head.cbe` and `storage-policy.json` together. Compare them with a trusted backup and reconcile uncertain actions with native history. Never truncate the journal or remove the checkpoint to retry. Once enrolled, use builds that understand the checkpoint. Older readers may understand the individual receipts but cannot safely maintain the checkpoint.
+
+This local check detects a missing or shortened journal while the checkpoint is intact. It cannot detect rollback of the entire directory or history lost before enrollment. Keep independent backup evidence outside this PC.
 
 Run `node scripts/check-receipt-capacity.mjs` from a source checkout to measure receipt startup. It writes 16,384 synthetic encrypted identities in a temporary directory, opens them in three separate Node processes and removes the fixture. Each sample must load the journal in at most 10 seconds and stay within 192 MiB peak process RSS through loading. The check verifies completed, pending and uncertain decisions near the beginning, middle and end. These are engineering budgets for this fixture. They exclude editor startup and OS cache eviction. Larger records or more identities can cost more.
 

@@ -37,6 +37,7 @@ async function fixture(t, { actualRuntime = false, composerReader = false } = {}
       'composer-intents.mjs',
       'validation.mjs',
       'journal.mjs',
+      'receipt-head.mjs',
       'queue-dispatch.mjs',
       'schedule-integrity.mjs'
     ])
@@ -123,6 +124,36 @@ test('old target without a composer reader refuses pending intents even with no 
   );
   assert.equal(launched, false);
   assert.deepEqual(await fs.readFile(intentFile), before);
+});
+
+test('a target without checkpoint support cannot take over an enrolled store', async (t) => {
+  const f = await fixture(t);
+  const cipher = new StorageCipher(key);
+  await fs.writeFile(path.join(f.data, 'storage-key.dpapi'), key);
+  await fs.writeFile(
+    path.join(f.data, 'storage-policy.json'),
+    JSON.stringify({ keyId: cipher.keyId.toString('hex') })
+  );
+  const journal = new Journal(f.file, { cipher, checkpoint: true, autoCompact: false });
+  await journal.run('checkpoint_request_1', 'send:fixture', {}, async () => ({ status: 'queued' }));
+  const before = await fs.readFile(f.file);
+  const { inspectTargetReceipts } = await import('../scripts/receipt-compatibility-probe.mjs');
+  const head = path.join(f.data, 'receipt-head.cbe');
+  const retained = await fs.readFile(head);
+  const current = {
+    data: f.data,
+    payload: fileURLToPath(new URL('../', import.meta.url)),
+    protect: protector
+  };
+  assert.equal((await inspectTargetReceipts(current)).receiptState, 'readable');
+  await assert.rejects(inspectTargetReceipts({ ...f, protect: protector }), /compatibility/i);
+  assert.deepEqual(await fs.readFile(f.file), before);
+  assert.deepEqual(await fs.readFile(head), retained);
+  const damaged = Buffer.from(retained);
+  damaged[damaged.length - 1] ^= 1;
+  await fs.writeFile(head, damaged);
+  await assert.rejects(inspectTargetReceipts(current), /compatibility/i);
+  assert.deepEqual(await fs.readFile(head), damaged);
 });
 
 test('supported target reads pending intents passively; tamper and wrong key refuse unchanged', async (t) => {

@@ -16,7 +16,7 @@ const damaged = (line) =>
   Error(
     `Receipt storage is damaged at line ${line}. Reconcile delivery history before restoring a consistent backup; do not delete receipts to retry.`
   );
-export function readReceiptFile(file, { cipher, plaintext } = {}) {
+export function readReceiptFile(file, { cipher, plaintext, withPrevious = false } = {}) {
   const entries = new Map();
   let records = 0,
     bytes = 0,
@@ -95,7 +95,8 @@ export function readReceiptFile(file, { cipher, plaintext } = {}) {
   if (isProtectedJournal(header)) {
     if (!cipher) throw Error('Protected receipts require server-side storage access.');
     const fd = fs.openSync(file, 'r');
-    let position = 8,
+    let previousHead,
+      position = 8,
       cryptoTail = null;
     const exact = (size) => {
       const value = Buffer.alloc(size);
@@ -111,6 +112,7 @@ export function readReceiptFile(file, { cipher, plaintext } = {}) {
     try {
       const size = fs.fstatSync(fd).size;
       while (position < size) {
+        if (withPrevious) previousHead = [records, records ? position : 0, cryptoTail];
         const length = exact(4).readUInt32BE();
         if (length < 8 || length > 8 * 1024 * 1024 + 1024 || position + length > size)
           throw damaged(records + 1);
@@ -121,7 +123,14 @@ export function readReceiptFile(file, { cipher, plaintext } = {}) {
         consume(plain.toString('utf8'));
         cryptoTail = receiptHash(record);
       }
-      return { entries, records, bytes: position, trailingNewline: true, cryptoTail };
+      return {
+        entries,
+        records,
+        bytes: position,
+        trailingNewline: true,
+        cryptoTail,
+        ...(withPrevious ? { previousHead } : {})
+      };
     } finally {
       fs.closeSync(fd);
     }
@@ -151,7 +160,7 @@ export function readReceiptFile(file, { cipher, plaintext } = {}) {
   return { entries, records, bytes, trailingNewline };
 }
 
-export async function writeReceiptSnapshot(file, entries, { cipher } = {}) {
+export async function writeReceiptSnapshot(file, entries, { cipher, beforeSwap } = {}) {
   const temporary = file + '.' + crypto.randomUUID() + '.compact',
     handle = await fs.promises.open(temporary, 'wx', 0o600);
   let bytes = 0;
@@ -176,6 +185,7 @@ export async function writeReceiptSnapshot(file, entries, { cipher } = {}) {
     }
     await handle.sync();
     await handle.close();
+    if (beforeSwap) await beforeSwap({ records: index, bytes, cryptoTail: previous });
     await fs.promises.rename(temporary, file);
     return bytes;
   } catch (error) {
