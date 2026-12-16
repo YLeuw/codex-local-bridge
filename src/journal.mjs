@@ -172,9 +172,12 @@ export class Journal extends EventEmitter {
     // Keep on-disk ordering and crash durability without blocking WebSocket I/O.
     const write = this.writing.then(async () => {
       this.assertWritable();
-      let line, tail;
+      let line, tail, snapshot;
       try {
         const encoded = JSON.stringify(e);
+        // Index the same JSON value a restart would read. A producer can
+        // retain and mutate its original object while the append is pending.
+        snapshot = JSON.parse(encoded);
         if (this.cipher) {
           const record = this.cipher.seal(
               Buffer.from(encoded),
@@ -214,7 +217,7 @@ export class Journal extends EventEmitter {
         // original bytes and stop this writer, including already queued writes.
         throw this.failWrite(cause);
       }
-      this.entries.set(e.id, e);
+      this.entries.set(snapshot.id, snapshot);
       this.trailingNewline = true;
       this.records++;
       this.bytes += Buffer.byteLength(line);
@@ -235,13 +238,13 @@ export class Journal extends EventEmitter {
     if (pending) {
       if (pending.fingerprint !== fingerprint)
         throw new HttpError(409, 'This request ID was already used for a different action.');
-      return pending.promise;
+      return structuredClone(await pending.promise);
     }
     const previous = this.entries.get(id);
     if (previous) {
       if (previous.fingerprint !== fingerprint)
         throw new HttpError(409, 'This request ID was already used for a different action.');
-      if (previous.state === 'complete') return previous.result;
+      if (previous.state === 'complete') return structuredClone(previous.result);
       if (previous.state !== 'rejected')
         throw new HttpError(
           409,
@@ -275,7 +278,7 @@ export class Journal extends EventEmitter {
           ...(previous?.reconciliation ? { reconciliation: previous.reconciliation } : {}),
           ...(client ? { client } : {})
         });
-        return result;
+        return this.entries.get(id).result;
       } catch (e) {
         const queueAction = /^queue:[a-zA-Z0-9_-]{1,120}$/.test(operation);
         const rejected = queueAction && queueWasNotDispatched(e);
@@ -312,7 +315,7 @@ export class Journal extends EventEmitter {
     })();
     this.inflight.set(id, { fingerprint, promise });
     try {
-      return await promise;
+      return structuredClone(await promise);
     } finally {
       this.inflight.delete(id);
       this.emit('settled', { operation });
