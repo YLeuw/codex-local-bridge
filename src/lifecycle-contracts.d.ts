@@ -77,6 +77,7 @@ export interface QueuePorts {
   getEditorQueue(): { failedThreads?(): Promise<string[]> } | undefined;
   getEditorHosts(): { observeServerQueue?(threadId: string): Promise<unknown> } | undefined;
   activeTurn(threadId: string): Promise<{ id: string } | null>;
+  verifyTarget?(threadId: string): Promise<void>;
   attach(threadId: string): Promise<unknown>;
   isDisposed(): boolean;
   queueIdleMs: number;
