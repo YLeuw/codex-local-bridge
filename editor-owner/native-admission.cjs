@@ -22,12 +22,24 @@ function nativeMessage(request,{cwd,images=[],options,createdAt=Date.now()}){
   };
 }
 
+// Only inspect the editor's existing conversation. Trying to resume it in
+// order to check eligibility would change ownership during a read.
+function supportsQueueTarget(conversation,threadId){
+  if(!conversation||typeof conversation!=='object'||Array.isArray(conversation))return false;
+  if(threadId && conversation.id!=null && conversation.id!==threadId)return false;
+  if(conversation.resumeState!=null && conversation.resumeState!=='resumed')return false;
+  if(conversation.archived===true || conversation.ephemeral===true)return false;
+  // Native child conversations are read-only in the phone interface.
+  return conversation.source!=='subAgent' && conversation.source?.subAgent==null;
+}
+
 // Replay through the editor with the thread's current server permissions. A
 // phone input does not inherit a different queued message's captured overrides
 // or the native composer's unrelated draft/context.
-function nativeDefaults(conversation,cwd){
+function nativeDefaults(conversation,cwd,threadId){
+  if(!supportsQueueTarget(conversation,threadId))fail('This chat cannot accept native queued messages.','native_queue_unsupported',409);
   const settings=conversation?.latestThreadSettings,mode=conversation?.latestCollaborationMode;
   if(conversation?.resumeState!=='resumed'||conversation.mode==='durable'||conversation.ephemeral===true||typeof cwd!=='string'||!path.isAbsolute(cwd)||!settings||typeof settings!=='object'||!mode||!['default','plan'].includes(mode.mode)||typeof mode.settings?.model!=='string'||!mode.settings.model.trim()||!['user','auto_review'].includes(settings.approvalsReviewer)||!settings.sandboxPolicy||!settings.approvalPolicy)fail('Native thread defaults are unavailable.','native_queue_unsupported',409);
   return {cwd,options:{executionHostId:'local',collaborationMode:structuredClone(mode),serviceTier:settings.serviceTier??null,usePermissionSelection:true,permissionSelection:{kind:'server-default'}}};
 }
-module.exports={validateAdmission,nativeMessage,nativeDefaults};
+module.exports={validateAdmission,nativeMessage,nativeDefaults,supportsQueueTarget};

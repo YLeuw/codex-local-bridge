@@ -12,9 +12,20 @@ function fixture(t){
   if(method==='thread/queue/start'){rows=rows.filter(row=>row.id!==params.queuedSubmissionId);return {turn:{id:'started_turn'}};}
   throw Error('Unexpected request '+method);
  }};
+ manager.getConversation=id=>({id,resumeState:'resumed'});
  const queue=new NativeServerQueue({manager,assertAdmission:async id=>admissions.push(id)});t.after(()=>queue.dispose());
  return {queue,manager,calls,admissions,events,get rows(){return rows;},set rows(value){rows=value;},set owned(value){owned=value;},set streaming(value){streaming=value;},set status(value){status=value;},set beforeReply(value){beforeReply=value;}};
 }
+
+test('a chat archived during observation cannot expose or dispatch the old native queue',async t=>{
+ const f=fixture(t);
+ f.beforeReply=async()=>{f.manager.getConversation=id=>({id,archived:true});};
+ await assert.rejects(f.queue.observe('thread'),error=>error.code==='native_queue_unavailable');
+ assert.equal(f.queue.read('thread'),undefined);
+ await assert.rejects(f.queue.remove('thread','server_one'),error=>error.code==='native_queue_unavailable');
+ assert.deepEqual(f.calls.map(call=>call.method),['thread/queue/list']);
+ assert.deepEqual(f.admissions,[]);
+});
 
 test('native adapter reads original server identities and image paths without local writes or writer acquisition',async t=>{
  const f=fixture(t);assert.equal(await f.queue.observe('thread'),true);const view=f.queue.read('thread');assert.deepEqual(view.map(row=>row.id),['server_one','server_two']);

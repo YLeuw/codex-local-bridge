@@ -8,7 +8,12 @@ const {
   queueEditingVersion
 } = require('./queue-operations.cjs');
 const { NativeServerQueue } = require('./native-server-queue.cjs');
-const { validateAdmission, nativeMessage, nativeDefaults } = require('./native-admission.cjs');
+const {
+  validateAdmission,
+  nativeMessage,
+  nativeDefaults,
+  supportsQueueTarget
+} = require('./native-admission.cjs');
 const error = (message, code = 'native_queue_unsupported', status = 409) =>
   Object.assign(new Error(message), { code, status });
 const validId = (value) =>
@@ -247,7 +252,7 @@ class NativeQueueHost {
     const { manager } = native;
     if (
       !methods.hasLocalHistorySubscription.call(manager, id) ||
-      !methods.getConversation.call(manager, id)
+      !supportsQueueTarget(methods.getConversation.call(manager, id), id)
     )
       return false;
     try {
@@ -640,7 +645,8 @@ class NativeQueueHost {
         throw error('The native queue has another admission adapter.');
       return nativeDefaults(
         methods.dispatch.conversation.call(manager, request.threadId),
-        methods.cwd.call(manager, request.threadId)
+        methods.cwd.call(manager, request.threadId),
+        request.threadId
       );
     };
     owner();
@@ -751,7 +757,10 @@ class NativeQueueHost {
           if (
             this.dispatchInterface(native) !== methods ||
             !methods.subscription.call(manager, request.threadId) ||
-            !methods.conversation.call(manager, request.threadId)
+            !supportsQueueTarget(
+              methods.conversation.call(manager, request.threadId),
+              request.threadId
+            )
           )
             refuse('Open this chat in its original VS Code window.', 'native_queue_unavailable');
           try {
