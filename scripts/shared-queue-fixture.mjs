@@ -60,10 +60,11 @@ export async function activeQueue({ a, b, threadId, turnId, cwd, report, join })
   );
   const rich = (caption) => [text(caption), { type: 'localImage', path: image }];
   const first = await add(a, threadId, rich('First'));
+  const expected = 'data:image/png;base64,' + (await fs.readFile(image)).toString('base64');
   await changed(b, threadId);
   const initial = await list(b, threadId);
   requireResult(initial.length === 1 && matches(initial[0], first), 'first cross-client listing');
-  const second = await add(b, threadId, [text('Second')]);
+  const second = await add(b, threadId, [text('Second'), { type: 'image', url: expected }]);
   await changed(a, threadId);
   const before = await list(a, threadId);
   requireResult(
@@ -74,7 +75,9 @@ export async function activeQueue({ a, b, threadId, turnId, cwd, report, join })
   const updated = await b.rpc('thread/queue/update', {
     threadId,
     queuedSubmissionId: first.id,
-    input: rich('Edited')
+    input: before[0].input.map((part) =>
+      part.type === 'text' ? { ...part, text: 'Edited' } : part
+    )
   });
   requireResult(matches(updated.queuedSubmission, first), 'update changed identity');
   await a.rpc('thread/queue/reorder', { threadId, queuedSubmissionIds: [second.id, first.id] });
@@ -89,27 +92,20 @@ export async function activeQueue({ a, b, threadId, turnId, cwd, report, join })
     ['update', updated.queuedSubmission],
     ['reorder', after[1]]
   ]) {
-    const kinds = row.input.map((p) =>
-      ['text', 'localImage', 'image'].includes(p.type) ? p.type : 'other'
-    );
-    const local = row.input.find((p) => p.type === 'localImage');
-    report(
-      label +
-        ' kinds ' +
-        kinds.join(',') +
-        ' original path ' +
-        (local?.path === image) +
-        ' edited ' +
-        row.input.some((p) => p.text === 'Edited')
-    );
+    const picture = row.input.find((p) => p.type === 'image');
+    requireResult(picture, label + ' missing image');
+    requireResult(typeof picture.url === 'string', label + ' missing image URL');
+    requireResult(picture.url === expected, label + ' changed PNG bytes');
   }
   requireResult(
     after[1].input.length === 2 &&
       after[1].input.some((p) => p.type === 'text' && p.text === 'Edited'),
     'lost edited caption'
   );
-  const picture = after[1].input.find((p) => p.type === 'localImage');
-  requireResult(picture?.path === image, 'lost original local image path');
+  requireResult(
+    after[0].input.some((p) => p.type === 'image' && p.url === expected),
+    'lost inline image'
+  );
   requireResult(after[1].responsesapiClientMetadata?.fixture === 'retained', 'lost queue metadata');
   report('edit and reorder preserved image reference and metadata');
   const removed = await b.rpc('thread/queue/delete', { threadId, queuedSubmissionId: second.id });
