@@ -16,6 +16,8 @@ const provider = http.createServer();
 let phase = 'setup';
 let calls = 0;
 let proposeEdit = false;
+const stopping = Promise.withResolvers();
+const finish = Promise.withResolvers();
 const waiting = Promise.withResolvers();
 const release = Promise.withResolvers();
 
@@ -31,8 +33,7 @@ async function listen(server) {
   return server.address().port;
 }
 provider.on('request', async (req, res) => {
-  const chunks = [];
-  for await (const chunk of req) chunks.push(chunk);
+  req.resume();
   if (req.method !== 'POST' || !req.url.endsWith('/responses')) {
     res.writeHead(404).end();
     return;
@@ -40,27 +41,6 @@ provider.on('request', async (req, res) => {
   const n = ++calls;
   const edit = proposeEdit;
   proposeEdit = false;
-  let command;
-  if (edit && !req.headers['content-encoding']) {
-    const body = JSON.parse(Buffer.concat(chunks).toString());
-    const tools = body.tools.flatMap((tool) => tool.tools || [tool]);
-    const offered = tools.map((tool) => tool.name);
-    const supported = ['exec_command', 'shell_command', 'shell', 'apply_patch'];
-    report('available interfaces ' + supported.filter((name) => offered.includes(name)).join(','));
-    const name = supported.find((name) => offered.includes(name));
-    if (name && name !== 'apply_patch') {
-      const cmd = 'touch declined.txt';
-      const args =
-        name === 'exec_command' ? { cmd } : { command: name === 'shell' ? ['sh', '-c', cmd] : cmd };
-      command = {
-        type: 'function_call',
-        id: 'fc_1',
-        call_id: 'call_1',
-        name,
-        arguments: JSON.stringify(args)
-      };
-    }
-  }
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const send = (type, fields) =>
     res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n');
@@ -70,42 +50,34 @@ provider.on('request', async (req, res) => {
     waiting.resolve();
     await release.promise;
   }
+  if (phase === 'interrupt') {
+    stopping.resolve();
+    await finish.promise;
+  }
   if (res.destroyed) return;
-  const item =
-    command ??
-    (edit
-      ? {
-          type: 'custom_tool_call',
-          id: 'ctc_1',
-          call_id: 'call_1',
-          name: 'apply_patch',
-          input: '*** Begin Patch\n*** Add File: declined.txt\n+fixture\n*** End Patch\n'
-        }
-      : {
-          type: 'message',
-          id: 'msg_' + n,
-          role: 'assistant',
-          content: [{ type: 'output_text', text: 'Synthetic reply', annotations: [] }]
-        });
+  const item = edit
+    ? {
+        type: 'function_call',
+        id: 'fc_1',
+        call_id: 'call_1',
+        name: 'exec_command',
+        arguments: JSON.stringify({ cmd: 'touch declined.txt' })
+      }
+    : {
+        type: 'message',
+        id: 'msg_' + n,
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Synthetic reply', annotations: [] }]
+      };
   send('response.output_item.added', {
     output_index: 0,
-    item: command
-      ? { ...item, arguments: '' }
-      : edit
-        ? { ...item, input: '' }
-        : { ...item, content: [] }
+    item: edit ? { ...item, arguments: '' } : { ...item, content: [] }
   });
-  if (command)
+  if (edit)
     send('response.function_call_arguments.delta', {
       output_index: 0,
       item_id: item.id,
       delta: item.arguments
-    });
-  else if (edit)
-    send('response.custom_tool_call_input.delta', {
-      output_index: 0,
-      item_id: item.id,
-      delta: item.input
     });
   send('response.output_item.done', { output_index: 0, item });
   send('response.completed', { response: { id, status: 'completed', output: [item] } });
@@ -333,10 +305,7 @@ async function probe() {
   const change = await a.rpc('turn/start', { threadId, input: input('Synthetic edit') });
   const approval = await b.take(
     (f) =>
-      (['item/fileChange/requestApproval', 'item/commandExecution/requestApproval'].includes(
-        f.method
-      ) &&
-        f.params.threadId === threadId) ||
+      (f.method === 'item/commandExecution/requestApproval' && f.params.threadId === threadId) ||
       (f.method === 'turn/completed' && f.params.turn.id === change.turn.id),
     'file approval'
   );
@@ -377,6 +346,16 @@ async function probe() {
     'original disconnected'
   );
   report('reconnected client saw the same turn, steer and reply with first client still connected');
+  phase = 'interrupt';
+  const last = await a.rpc('turn/start', { threadId, input: input('Synthetic interrupt') });
+  await bounded(stopping.promise, 'pending response');
+  await c.rpc('turn/interrupt', { threadId, turnId: last.turn.id });
+  const stopped = await a.take(
+    (f) => f.method === 'turn/completed' && f.params.turn.id === last.turn.id,
+    'interrupt confirmation'
+  );
+  check(stopped.params.turn.status === 'interrupted', 'wrong interrupt status');
+  report('reconnected client stopped the exact running turn and the first observed interruption');
 }
 try {
   await probe();
@@ -388,6 +367,7 @@ try {
   process.exitCode = 1;
 } finally {
   release.resolve();
+  finish.resolve();
   for (const client of clients) client.close();
   provider.closeAllConnections();
   provider.close();

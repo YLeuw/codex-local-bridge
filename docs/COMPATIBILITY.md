@@ -43,7 +43,7 @@ To repeat the protocol check, install the exact declared CLI separately and run 
 
 ## Shared app-server checks
 
-The Linux pull request job runs [two WebSocket clients](../scripts/check-shared-transport.mjs) against each pinned CLI in a disposable home. The clients share one authenticated loopback listener. A local Responses fixture supplies a proposed file edit and a reply. The check requires a concurrent history read and Steer, an explicit rejection of the edit, and the same conversation after reconnecting. The weekly probes remain read-only.
+The Linux pull request job runs [two WebSocket clients](../scripts/check-shared-transport.mjs) against each pinned CLI in a disposable home. The clients share one authenticated loopback listener. A local Responses fixture supplies a proposed file edit and a reply. The check requires a concurrent history read and Steer, an explicit rejection of the edit, the same conversation after reconnecting and confirmation of an interrupt on the exact running turn. The weekly probes remain read-only.
 
 This tests clients that started together on one server. It cannot establish that an existing VS Code session accepts another writer. Keep editor-owned chats on their original connection. A transport check does not enable queue editing, draft writes or native reviews.
 
