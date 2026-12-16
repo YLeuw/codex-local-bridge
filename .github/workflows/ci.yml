@@ -136,6 +136,17 @@ jobs:
             npm install --prefix "$RUNNER_TEMP/codex-probe-$version" --ignore-scripts --no-audit --no-fund "@openai/codex@$version"
             node scripts/check-upstream.mjs --codex "$RUNNER_TEMP/codex-probe-$version/node_modules/@openai/codex/bin/codex.js" --lock "$RUNNER_TEMP/codex-probe-$version/package-lock.json" --output "$RUNNER_TEMP/upstream-$version.json"
           done
+      - name: Exercise two clients against isolated local model fixtures
+        timeout-minutes: 2
+        if: runner.os == 'Linux' && github.event_name == 'pull_request'
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r version; do
+            node scripts/check-shared-transport.mjs "$version"
+          done < "$RUNNER_TEMP/declared-targets.txt"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: upstream-${{ matrix.os }}

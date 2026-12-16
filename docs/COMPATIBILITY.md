@@ -41,6 +41,12 @@ Native editor evidence is narrower: Bridge source `66db8e6` was observed on Wind
 
 To repeat the protocol check, install the exact declared CLI separately and run `npm run check:upstream -- --codex <absolute-executable-or-wrapper.js> --output <report.json>`. A new target requires a reviewed integrity value, passing contract/transport reports and separately recorded native evidence for any native-editor claim. Passing schema checks alone cannot validate inspector discovery or private GUI behavior. The [upstream app-server documentation](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md) describes schema export; the checked contract is defined by the requests Bridge actually sends.
 
+## Shared app-server checks
+
+The Linux pull request job runs [two WebSocket clients](../scripts/check-shared-transport.mjs) against each pinned CLI in a disposable home. The clients share one authenticated loopback listener. A local Responses fixture supplies a proposed file edit and a reply. The check requires a concurrent history read and Steer, an explicit rejection of the edit, the same conversation after reconnecting and confirmation of an interrupt on the exact running turn. The weekly probes remain read-only.
+
+This tests clients that started together on one server. It cannot establish that an existing VS Code session accepts another writer. Keep editor-owned chats on their original connection. A transport check does not enable queue editing, draft writes or native reviews.
+
 ## Using the phone alongside VS Code
 
 When no chat is selected, the home screen shows pending questions and approvals from connected/loaded chats and previously observed saved questions. If exactly one chat has a new, undismissed request, it opens automatically. An incomplete check is shown rather than treated as an empty result. Returning to the chat list does not repeatedly reopen the same question.
