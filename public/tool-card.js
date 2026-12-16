@@ -19,10 +19,34 @@ function outcome(item) {
   if (/progress|running|pending/i.test(item.status || '')) return 'Running…';
   return item.status==='completed'?'✓ Success':'Finished';
 }
-export function toolCard(item,load,mediaUrl) {
+export function toolCard(item,load,mediaUrl,compact=false) {
   const data=toolData(item);
   if (!data) return null;
   const card=element('article','message tool tool-card');
+  // Long histories keep the full searchable preview in the document. Build
+  // the interactive details only for the completed command being expanded.
+  if(compact && item.type==='commandExecution' && item.status==='completed' && !item.imageCount){
+    card.classList.add('history-command');
+    const text=[
+      data.command ? '$ '+data.command : '', data.output || ''
+    ].filter(Boolean).join('\n\n');
+    const short=text.length<=120 && text.split('\n').length<=4;
+    const button=element('button','tool-toggle','•••');
+    button.type='button';
+    button.setAttribute('aria-label','Show Shell details');
+    button.onclick=()=>{
+      const full=toolCard(item,load,mediaUrl);
+      card.classList.remove('history-command');
+      card.replaceChildren(...full.childNodes);
+      const details=card.querySelector('details');
+      details.open=true;
+      details.querySelector('summary').focus({preventScroll:true});
+    };
+    const title=data.title+' · '+outcome(item);
+    if(short)card.append(title+'\n\n'+text,button);
+    else card.append(title,element('pre','tool-preview',text),button);
+    return card;
+  }
   const top=element('div','tool-title',data.title);
   const preview=element('div','tool-preview');
   const command=element('pre','tool-command',(data.title==='Shell' && data.command?'$ ':'')+(data.command || ''));

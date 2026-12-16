@@ -8,6 +8,14 @@ An overloaded phone connection can close and reconnect to refresh its view. Clos
 
 Encrypted channels admit at most 64 outstanding encryptions and 32 MiB of serialized plaintext, including the active encryption. A supported 16 MiB image still fits. These limits do not describe total process memory: serialization, ciphertext and socket buffers have separate lifetimes. The phone server also checks socket pressure immediately before writing encrypted output, allowing one large record before closing an overloaded connection.
 
+## Profiling long conversations
+
+After installing dependencies and the Playwright WebKit browser, run `node scripts/history-profile.mjs`. The [profile](../scripts/history-profile.mjs) loads the shipped page at 390 × 844 CSS pixels and 3× scale. Its synthetic chat includes 10,000 rows, 99 older pages, long command output and a delayed image. One encrypted socket carries the simulated history. It checks the prompt destination, search and selection, keyboard expansion, full tool output and composer focus. It uses a temporary data directory and requires no account.
+
+The fixture enforces a 50,000-element ceiling inside the message list and a maximum 4-pixel reading shift after image load. It reports timing targets separately because machine load affects them. Look for a longest load frame under 250 ms, a 95th-percentile scroll frame under 50 ms and a visible text update within 150 ms. The text measurement includes the test driver's wait. Treat these as local regression targets. Physical Safari, memory pressure and VoiceOver need separate checks.
+
+Large earlier pages render in slices. A compact completed shell card retains its command and output as selectable text and creates its full controls on expansion. Keeping the rows in the document preserves browser search. The tradeoff is that memory still grows with the number of loaded messages.
+
 ## Planning and safety reviews
 
 Choose **Plan mode** from the composer's **+** menu to research and prepare before implementation. The Plan chip turns the mode off. A completed current plan offers **Yes, implement this plan**; this starts a normal turn with “Please implement the plan.” You can instead describe changes in the composer. New-chat setup also offers Plan mode.

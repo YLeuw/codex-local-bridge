@@ -15,7 +15,17 @@
 .tool-card .tool-content pre { overflow:auto; max-height:55vh; margin:4px 0 10px; }
 .tool-content strong { font:12px system-ui,sans-serif; color:#b3b3b3; }
 .tool-card:has(.tool-images) .tool-preview { max-height:none; }
-.tool-images img { display:block; width:auto; max-width:100%; max-height:60dvh; object-fit:contain; height:auto; border-radius:6px; margin-block:8px; }
+.tool-images img { display:block; width:100%; aspect-ratio:4/3; max-height:60dvh; object-fit:scale-down; height:auto; border-radius:6px; margin-block:8px; }
+.message.history-command { font:12px/1.6 Consolas,ui-monospace,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+.history-command::first-line { font:12px/1.5 system-ui,sans-serif; color:#b3b3b3; }
+.history-command pre.tool-preview { max-height:150px; overflow:auto; margin:10px 0 4px; }
+.message.history-command { position:static; }
+.history-command button.tool-toggle {
+  position:static; transform:none; z-index:auto; display:block;
+  margin:6px auto -32px; border-radius:20px; padding:0;
+  background:#181818; border:1px solid #444;
+}
+.history-command button.tool-toggle::before { display:none; }
 .message-images { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px; }
 .message-images img { width:120px; max-width:100%; height:120px; object-fit:contain; border-radius:10px; }
 

@@ -266,7 +266,7 @@ function staleThreadStatuses(id){
   renderThreads();
 }
 function itemObject(entry) { return entry.item || entry; }
-function messageNode(item) {
+function messageNode(item,compact=false) {
   if (['reasoning', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode'].includes(item.type)) return null;
   if (item.type === 'userMessage' || item.type === 'agentMessage' || item.type === 'plan') {
     const text = item.type === 'userMessage' ? displayUserText((item.content || []).filter(c => c.type === 'text').map(c => c.text).join('\n')) : item.text || '';
@@ -290,11 +290,15 @@ function messageNode(item) {
     image.alt='Image viewed by Codex';image.loading='lazy';image.src=source;
     const pictures=el('div','tool-images');pictures.append(image);card.append(pictures);return card;
   }
-  const card=toolCard(item,rowId=>api('/api/threads/'+thread+'/tools/'+rowId),media);
+  const card=toolCard(item,rowId=>api('/api/threads/'+thread+'/tools/'+rowId),media,compact);
   if(card&&item.type==='collabAgentToolCall')for(const child of item.receiverThreadIds||[])childChats.mount(card,{kind:'native',itemId:item.id,threadId:child});
   return card;
 }
-function renderMessages(earlier = false) {
+let messageRender=0;
+async function renderMessages(earlier = false) {
+  const token=++messageRender, generation=viewGeneration;
+  const batch=earlier && items.size>500;
+  let slice=performance.now(), count=0;
   const panel = $('messages'), nearEnd = panel.scrollHeight - panel.scrollTop - panel.clientHeight < 150;
   const oldTop = panel.scrollTop, oldHeight = panel.scrollHeight;
   const container = $('message-items'), kept = new Set();
@@ -302,7 +306,7 @@ function renderMessages(earlier = false) {
   for (const item of items.values()) {
     const previous = renderedItems.get(item.id);
     const signature = previous?.item === item ? previous.signature : JSON.stringify(item);
-    let node = previous?.signature === signature ? previous.node : messageNode(item);
+    let node = previous?.signature === signature ? previous.node : messageNode(item,batch);
     if (!node) continue;
     if (previous?.node !== node) {
       const detailsOpen = previous?.node.querySelector('details')?.open;
@@ -316,6 +320,11 @@ function renderMessages(earlier = false) {
     kept.add(node); renderedItems.set(item.id,{item,signature,node});
     if (node !== position) container.insertBefore(node,position);
     position = node.nextSibling;
+    if (batch && (++count>=320 || performance.now()-slice>=8)) {
+      await new Promise(resolve=>requestAnimationFrame(resolve));
+      if (token!==messageRender || generation!==viewGeneration) return;
+      slice=performance.now(); count=0;
+    }
   }
   for (const node of [...container.children]) if (!kept.has(node)) node.remove();
   for (const key of renderedItems.keys()) if (!items.has(key)) renderedItems.delete(key);
@@ -431,7 +440,12 @@ function applyDetail(data, earlier = false) {
   else if (!state.detail) state.detail = data;
   if(firstView){const draft=composerDrafts.open(state.threadId);recoverComposerMessages(state.threadId,composerDrafts.current,draft);refreshStopReceipts(state.threadId);supervisorUI.open();}
   $('older').hidden = !state.historyCursor&&!olderBacklog.length;
-  renderHeader(); if (!data.partialItems || entries.length) renderMessages(earlier); if (firstView) $('messages').scrollTop = $('messages').scrollHeight; renderApprovals(); queuedMessages.render({...state.detail,items:[...items.values()]});
+  renderHeader();
+  const rendering = (!data.partialItems || entries.length) ? renderMessages(earlier) : undefined;
+  if (firstView) $('messages').scrollTop = $('messages').scrollHeight;
+  renderApprovals();
+  queuedMessages.render({...state.detail,items:[...items.values()]});
+  return rendering;
 }
 // Update an existing message directly on a delta. Large open histories are
 // reconciled only when their structure changes.
@@ -486,8 +500,17 @@ async function loadHistory() {
       // Apply once, including partial progress on a failed read. A concurrent
       // snapshot cannot replace this click's cursor or scroll destination.
       if(!sameEpoch())collected.length=0;
-      if(collected.length)applyDetail({items:collected,nextCursor:state.historyCursor,revision,historyView:view},true);
-      loadingHistory=false;button.disabled=false;button.textContent='Load earlier messages';button.hidden=!state.historyCursor&&!olderBacklog.length;
+      try {
+        if(collected.length)await applyDetail({items:collected,nextCursor:state.historyCursor,revision,historyView:view},true);
+      } finally {
+        if(generation===viewGeneration){
+          loadingHistory=false;
+          button.disabled=false;
+          button.textContent='Load earlier messages';
+          button.hidden=!state.historyCursor&&!olderBacklog.length;
+        }
+      }
+      if(generation!==viewGeneration || !sameEpoch())return;
       const first=collected.slice().reverse().find(entry=>renderedItems.has((entry.item||entry).id));
       if(first){const node=renderedItems.get((first.item||first).id).node;await new Promise(resolve=>requestAnimationFrame(resolve));if(generation===viewGeneration){const panel=$('messages');panel.scrollTop+=node.getBoundingClientRect().top-panel.getBoundingClientRect().top;}}
     }
