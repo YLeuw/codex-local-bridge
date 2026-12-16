@@ -153,6 +153,7 @@ test(
         throw Error('Unexpected fixture');
       fs.rmSync(actual, { recursive: true, force: true });
     });
+    let activeWorkspace = 'fixture-workspace';
     backend.on('connection', (ws) =>
       ws.on('message', (bytes) => {
         const message = JSON.parse(bytes);
@@ -161,7 +162,7 @@ test(
         let result = {};
         if (message.method === 'account/read')
           result = { requiresOpenaiAuth:true, account:{type:'chatgpt',email:null,planType:'plus'},
-            userId:'fixture-user', workspaceRouting:{chatgptAccountId:'fixture-workspace'} };
+            userId:'fixture-user', workspaceRouting:{chatgptAccountId:activeWorkspace} };
         else if (message.method === 'thread/read')
           result = {
             thread: {
@@ -350,6 +351,14 @@ test(
     const first = await deviceRequest('/api/schedules', body),
       duplicate = await deviceRequest('/api/schedules', body);
     assert.deepEqual(duplicate, first);
+    activeWorkspace = 'different-workspace';
+    await assert.rejects(
+      deviceRequest(`/api/schedules/${first.scheduleId}/update`, {
+        ...body, requestId: crypto.randomUUID(), text: 'Replacement from another workspace'
+      }),
+      {status:409, code:'account_changed'}
+    );
+    activeWorkspace = 'fixture-workspace';
     const list = await (await fetch(base + '/api/schedules', { headers })).json();
     assert.equal(list.data.length, 1);
     assert.equal(list.data[0].text, secret);

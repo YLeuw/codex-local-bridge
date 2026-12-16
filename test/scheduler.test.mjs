@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { MessageScheduler, scheduleTime, deliveryId } from '../src/scheduler.mjs';
+import { DeliveryOwners } from '../src/delivery-owners.mjs';
 import { Journal, HttpError } from '../src/journal.mjs';
 
 const START = Date.parse('2026-12-03T10:00:00Z');
@@ -180,6 +181,52 @@ test('backend reconnection rechecks editor preparation and shutdown skips remain
   stopped.create(message({dueLocal:'2026-12-03T11:03'}));stopped.create(message({dueLocal:'2026-12-03T11:03'}));
   f.advance(120000);const ticking=stopped.tick();await entered;const before=starts;stopped.stop();finish();await ticking;
   assert.equal(starts,before);assert.equal(f.calls.length,1);
+});
+
+function editAccount() {
+  const owners = new DeliveryOwners();
+  const rpc = {
+    workspace: 'original',
+    beginDelivery(thread, options) {
+      assert.equal(thread, 'thread1');
+      return owners.begin(rpc, async () => ({
+        requiresOpenaiAuth:true, account: {type:'chatgpt'}, userId:'fixture-user',
+        workspaceRouting:{chatgptAccountId:rpc.workspace}
+      }), () => true, options);
+    }
+  };
+  return rpc;
+}
+
+test('a different workspace cannot replace the original scheduled prompt even with a claimed digest', async t => {
+  const f = fixture(t), rpc = editAccount();
+  const dispatch = await rpc.beginDelivery('thread1', {durable:true});
+  const job = await dispatch(owner => f.scheduler.create(message(), undefined, owner));
+  rpc.workspace = 'other';
+  await assert.rejects(f.scheduler.updateVerified(job.id, message({text:'replacement',ownerDigest:job.ownerDigest}), undefined, rpc, () => {}), {code:'account_changed'});
+  assert.deepEqual(new MessageScheduler(f.config).get(job.id), job);
+});
+
+test('concurrent verified edits cannot overwrite a newer save and the legacy edit binds on disk', async t => {
+  const f = fixture(t), rpc = editAccount();
+  const job = f.scheduler.create(message());
+  const edit = text => f.scheduler.updateVerified(job.id, message({text}), undefined, rpc, () => {});
+  const results = await Promise.allSettled([edit('first'), edit('second')]);
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
+  assert.equal(results.find(r => r.status === 'rejected').reason.code, 'schedule_changed');
+  const saved = new MessageScheduler(f.config).get(job.id);
+  assert.match(saved.ownerDigest, /^[a-f0-9]{64}$/);
+  assert.equal(saved.text, results.find(r => r.status === 'fulfilled').value.text);
+  await edit('same owner');
+  assert.equal(f.scheduler.get(job.id).ownerDigest, saved.ownerDigest);
+});
+
+test('revocation before a verified schedule edit preserves all original fields', async t => {
+  const f = fixture(t), job = f.scheduler.create(message());
+  await assert.rejects(f.scheduler.updateVerified(job.id, message({text:'replacement'}), undefined, editAccount(), () => {
+    throw new HttpError(403, 'Revoked', 'device_not_approved');
+  }), {code:'device_not_approved'});
+  assert.deepEqual(new MessageScheduler(f.config).get(job.id), job);
 });
 
 test('editing and restarting a schedule preserves the original server owner without exposing it in listings', async t => {

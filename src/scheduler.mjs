@@ -103,10 +103,27 @@ export class MessageScheduler extends EventEmitter {
     this.changed(job); return copy(job);
   }
 
-  update(id, input,context) {
+  async updateVerified(id, input, context, rpc, assertDevice) {
+    const saved = this.get(id);
+    const revision = this.jobs.get(id);
+    const dispatch = await rpc.beginDelivery(saved.threadId, {
+      durable: true,
+      expectedOwner: saved.ownerDigest
+    });
+    return dispatch(ownerDigest => {
+      // Another edit can commit in the same millisecond as this one.
+      if (this.jobs.get(id) !== revision)
+        throw new HttpError(409, 'The schedule changed. Reload it before editing.', 'schedule_changed');
+      assertDevice();
+      return this.update(id, input, context, ownerDigest);
+    });
+  }
+
+  update(id, input,context, verifiedOwner) {
     const previous = this.get(id);
     if (previous.status !== 'scheduled') throw new HttpError(409, 'This message has already started delivery and cannot be edited.');
     const job = { ...previous, ...this.fields({ ...input, threadId: previous.threadId, threadTitle: previous.threadTitle }), updatedAt: new Date(this.now()).toISOString() };
+    if (!job.ownerDigest && verifiedOwner) job.ownerDigest = verifiedOwner;
     this.jobs.set(id, job);
     try { this.save(context); } catch (e) { this.jobs.set(id, previous); throw e; }
     this.prepared.delete(id);this.prepareRetry.delete(id);

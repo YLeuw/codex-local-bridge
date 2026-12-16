@@ -333,16 +333,25 @@ async function dispatchAction(req, method, url, getBody) {
       action = async () => {
         const dispatch = await sourceRpc.beginDelivery(b.threadId, {durable:true});
         const { thread } = await dispatch(() => sourceRpc.request('thread/read', {threadId:b.threadId, includeTurns:false}));
-        return dispatch(ownerDigest => scheduleReceipt(scheduler.create(
-          { ...b, threadTitle: thread.name || thread.preview || 'Local chat' },
-          {kind:'create',requestId:b.requestId,source:clientSurface(req)},
-          ownerDigest
-        )));
+        return dispatch(ownerDigest => {
+          deviceAttribution.assertActiveActor(req.deviceActor);
+          return scheduleReceipt(scheduler.create(
+            { ...b, threadTitle: thread.name || thread.preview || 'Local chat' },
+            {kind:'create',requestId:b.requestId,source:clientSurface(req)},
+            ownerDigest
+          ));
+        });
       };
     } else {
       operation = `schedule:${scheduleMatch[2]}:${scheduleMatch[1]}`;
       const context={kind:scheduleMatch[2],requestId:b.requestId,source:clientSurface(req)};
-      action = () => scheduleReceipt(scheduleMatch[2] === 'cancel' ? scheduler.cancel(scheduleMatch[1],context) : scheduler.update(scheduleMatch[1], b,context));
+      action = async () => {
+        if (scheduleMatch[2] === 'cancel') return scheduleReceipt(scheduler.cancel(scheduleMatch[1], context));
+        requireBackend();
+        return scheduleReceipt(await scheduler.updateVerified(
+          scheduleMatch[1], b, context, rpc, () => deviceAttribution.assertActiveActor(req.deviceActor)
+        ));
+      };
     }
     return await journal.run(b.requestId, operation, b, action, clientSurface(req));
   }
