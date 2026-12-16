@@ -61,7 +61,8 @@ export async function activeQueue({ a, b, threadId, turnId, cwd, report, join })
   const rich = (caption) => [text(caption), { type: 'localImage', path: image }];
   const first = await add(a, threadId, rich('First'));
   const expected = 'data:image/png;base64,' + (await fs.readFile(image)).toString('base64');
-  await changed(b, threadId);
+  // Drain both sides so A's next event cannot be its own earlier add.
+  await Promise.all([changed(a, threadId), changed(b, threadId)]);
   const initial = await list(b, threadId);
   requireResult(initial.length === 1 && matches(initial[0], first), 'first cross-client listing');
   const second = await add(b, threadId, [text('Second'), { type: 'image', url: expected }]);
@@ -107,7 +108,7 @@ export async function activeQueue({ a, b, threadId, turnId, cwd, report, join })
     'lost inline image'
   );
   requireResult(after[1].responsesapiClientMetadata?.fixture === 'retained', 'lost queue metadata');
-  report('edit and reorder preserved image reference and metadata');
+  report('edit and reorder preserved both PNG payloads and metadata');
   const removed = await b.rpc('thread/queue/delete', { threadId, queuedSubmissionId: second.id });
   requireResult(removed.deleted && (await list(a, threadId)).length === 1, 'delete not reflected');
 
