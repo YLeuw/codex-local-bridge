@@ -31,6 +31,13 @@ export function installLiveSocket(server,{validate,authorized,clients,threadStre
     const handshakeDeadline=setTimeout(()=>{if(channel&&!channel.ready)ws.close(1008,'Handshake timeout');},5000);
     handshakeDeadline.unref();
     let pendingRefresh;
+    // Permission may expire while dispatch or encryption is pending. Closing
+    // here affects only the viewer. A committed action keeps its receipt.
+    const write = data => {
+      if (ws.readyState !== WebSocket.OPEN) return;
+      if (!authorized(req)) return ws.close(1008,'Phone access expired');
+      ws.send(data);
+    };
     const send = frame => {
       if (ws.readyState !== WebSocket.OPEN) return;
       if (ws.bufferedAmount > 4*1024*1024) { ws.terminate(); return; }
@@ -49,9 +56,9 @@ export function installLiveSocket(server,{validate,authorized,clients,threadStre
           // Encryption is asynchronous: earlier writes can fill the socket
           // after admission. Allow one large frame, then force resynchronization.
           if(ws.bufferedAmount>4*1024*1024){ws.close(1013,'Live stream pressure');return;}
-          ws.send(data);
+          write(data);
         }).catch(()=>ws.close(1008,'Channel error'));
-      } else ws.send(ws.protocol === protocol ? encodeFrame(frame) : JSON.stringify(frame));
+      } else write(ws.protocol === protocol ? encodeFrame(frame) : JSON.stringify(frame));
     };
     let savedHead, savedFields, patches=false;
     const client = {threadId:null,close:()=>ws.close(1008,'Device controls revoked'),send(event) {
