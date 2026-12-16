@@ -998,7 +998,12 @@ function receiveEvent(m) {
     refreshStatus().then(() => Promise.all([refreshVisibleThreads(),refreshSchedules(),refreshAttention()])).catch(() => {}); return;
   }
   if (m.method === 'bridge/disconnected' || m.method === 'bridge/streamError') {
-    staleThreadStatuses(m.method==='bridge/streamError'?p.threadId:undefined);streamConnected = false; renderHeader(); return;
+    const affected = m.method === 'bridge/streamError' ? p.threadId : undefined;
+    staleThreadStatuses(affected);
+    if (affected && affected !== state.threadId) return;
+    streamConnected = false;
+    renderHeader();
+    return;
   }
   if (!state.threadId || (p.threadId || p.thread?.id) !== state.threadId) return;
   if(m.method==='bridge/supervisorChanged'){supervisorUI.receive(p.group);return;}
