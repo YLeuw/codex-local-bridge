@@ -10,6 +10,7 @@
     "strict": true
   },
   "files": [
+    "test/types/public-child-item.ts",
     "src/queue-lifecycle.mjs",
     "src/request-lifecycle.mjs",
     "test/types/lifecycle-contracts.ts",
