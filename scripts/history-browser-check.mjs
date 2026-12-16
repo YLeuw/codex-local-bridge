@@ -84,4 +84,23 @@ try{
   assert.equal(await page.getByText('Retired row',{exact:true}).count(),0);
   assert.deepEqual(errors,[]);
   console.log('PASS A replaced transcript drops retired rows even when the new file reuses saved row IDs.');
+  const streamError = threadId => send({event:{
+    method:'bridge/streamError',params:{threadId,error:'Chat updates are reconnecting.'}
+  }});
+  const header = page.locator('#stream-state');
+  await streamError('fixture');
+  await page.locator('#stream-state', {hasText:'Reconnecting…'}).waitFor({timeout:3000});
+  assert.equal(await page.getByText('New generation',{exact:true}).count(),1);
+  await replacement('two',[saved('saved-row-0','Recovered')]);
+  await page.getByText('Recovered',{exact:true}).waitFor({timeout:3000});
+  assert.equal(await header.textContent(),'Live · saved progress');
+  await streamError('previous-chat');
+  // A following notice confirms the encrypted stream processed the preceding error.
+  await send({event:{method:'bridge/queueDeferred',params:{threadId:'fixture',message:'Ordered notice'}}});
+  await page.getByText('Ordered notice',{exact:true}).waitFor({timeout:3000});
+  assert.equal(await header.textContent(),'Live · saved progress');
+  assert.equal(sockets,1);
+  assert.equal(requests.length,reads);
+  assert.deepEqual(errors,[]);
+  console.log('PASS Saved progress remains readable during retries and late errors from another chat leave the recovered view live.');
 }finally{await browser.close();}
