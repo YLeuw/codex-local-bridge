@@ -1,3 +1,4 @@
+import {QuestionOwners} from './question-owners.mjs';
 import {DeliveryOwners} from './delivery-owners.mjs';
 import {EventEmitter} from 'node:events';
 import crypto from 'node:crypto';
@@ -13,8 +14,10 @@ function unscoped(id){try{const v=JSON.parse(id);return v[0]==='owner'?v:null;}c
 // The editor keeps its own matching Codex executable and initialization. This
 // connection branches JSON-RPC at the stdio boundary, never the webview DOM.
 export class OwnerHub extends EventEmitter {
-  constructor(server,token,{statusFile,cipher}={}){
+  constructor(server,token,{statusFile,questionFile,cipher}={}){
     super();this.owners=new Map();this.routes=new Map();this.routeEpochs=new Map();this.sequence=0;this.statusFile=statusFile;this.cipher=cipher;
+    this.replayed = new WeakSet();
+    if (questionFile) this.questionOwners = new QuestionOwners(questionFile, cipher);
     const wss=this.wss=new WebSocketServer({noServer:true,maxPayload:64*1024*1024,perMessageDeflate:false});
     server.on('upgrade',(req,socket,head)=>{
       if(req.url!=='/api/owner')return;
@@ -45,7 +48,7 @@ export class OwnerHub extends EventEmitter {
         owner={id:frame.ownerId,ws,threads:new Set(),pending:new Map(),questions:new PendingNativeRequests(),epoch:crypto.randomUUID(),version:String(frame.version || '')};
         this.owners.set(owner.id,owner);
         for(const id of frame.threads)this.claim(owner,id);
-        for(const message of frame.requests||[])this.native(owner,message);
+        for(const message of frame.requests||[])this.native(owner,message,true);
         if(frame.requestsComplete!==undefined)this.emit('requestsSnapshot',{ownerId:owner.id,threadIds:[...owner.threads],requestIds:owner.questions.snapshot().map(message=>message.id),complete:frame.requestsComplete&&owner.questions.complete});
         return;
       }
@@ -69,7 +72,7 @@ export class OwnerHub extends EventEmitter {
       owner.pending.clear();
     });
   }
-  native(owner,message){
+  native(owner,message,replay=false){
     if(!message||typeof message.method!=='string')return;
     const threadId=message.params?.threadId||message.params?.thread?.id;
     if(threadId&&!owner.threads.has(threadId))return;
@@ -80,6 +83,7 @@ export class OwnerHub extends EventEmitter {
     let m=message;
     if(m.id!==undefined)m={...m,id:scoped(owner.id,m.id)};
     if(m.method==='serverRequest/resolved')m={...m,params:{...m.params,requestId:scoped(owner.id,m.params?.requestId)}};
+    if (replay) this.replayed.add(m);
     owner.questions.observe(m);
     this.emit(m.id!==undefined?'request':'notification',m);
   }
@@ -135,7 +139,7 @@ export class RoutedRpc extends EventEmitter {
   }
   get ready(){return this.fallback.ready;}
   get epoch(){return this.fallback.epoch;}
-  async captureAnswer(id){
+  async captureAnswer(id,message){
     // A displaced editor can still own this callback. Never resolve it
     // through whichever process happens to display the chat now.
     const key=unscoped(id), hub=this.hub;
@@ -146,17 +150,23 @@ export class RoutedRpc extends EventEmitter {
       ? hub.request(owner,'account/read',{refreshToken:false},2500)
       : source.request('account/read',{refreshToken:false},2500);
     const current=()=>owner ? hub.owners.get(owner.id)===owner : source.ready && source.epoch===epoch;
-    const guard=await this.deliveryOwners.begin(source,read,current);
-    const digest=await guard(value=>value);
+    const replay = owner && hub.replayed?.has(message);
+    const store = owner && hub.questionOwners;
+    // A replay must use the original account, even if the new connection
+    // already reports another login. Check the live login at answer time.
+    const guard = store && replay ? null : await this.deliveryOwners.begin(source,read,current);
+    const account = guard && await guard(value=>value);
+    const binding = store && (replay || account) ? store.capture(message,replay,account) : null;
+    const digest = binding?.original ?? account;
     const observations=this.deliveryOwners;
     return async dispatch=>{
-      if(!digest)return guard(dispatch);
+      if(!digest)return guard(()=>dispatch());
       const live=key ? hub.owners.get(key[1]) : source;
       if(!live)throw Error('The original editor is offline.');
       const check=key ? ()=>hub.owners.get(key[1])===live : current;
       const lookup=key ? ()=>hub.request(live,'account/read',{refreshToken:false},2500) : read;
       const verify=await observations.begin(live,lookup,check,{expectedOwner:digest});
-      return verify(dispatch);
+      return verify(()=>dispatch(binding?.beforeWrite));
     };
   }
   beginDelivery(id,options){

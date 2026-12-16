@@ -50,8 +50,10 @@ export class RequestLifecycle extends EventEmitter {
     this.requestScope = ports.requestScope;
     /** @type {Map<string,import('./lifecycle-contracts.js').RequestRecord>} */
     this.approvals = new Map();
-    /** @type {WeakMap<import('./lifecycle-contracts.js').RequestRecord,Promise<(write:()=>Promise<unknown>)=>Promise<unknown>>>} */
+    /** @type {WeakMap<import('./lifecycle-contracts.js').RequestRecord,Promise<import('./lifecycle-contracts.js').AnswerGuard>>} */
     this.answerOwners = new WeakMap();
+    /** @type {WeakMap<import('./lifecycle-contracts.js').RequestRecord,'unverified'|'unknown'>} */
+    this.replayStatus = new WeakMap();
     /** @type {Map<string,string>} */
     this.requestIds = new Map();
     /** @type {Map<string,{resolve:(value:{status:string})=>void,reject:(reason:unknown)=>void}>} */
@@ -124,13 +126,30 @@ export class RequestLifecycle extends EventEmitter {
       // operator reads the card. Do not recapture under a different account.
       this.answerOwners.set(
         record,
-        this.rpc.captureAnswer(m.id).catch((error) => async () => {
-          throw error;
+        this.rpc.captureAnswer(m.id, m).catch((error) => {
+          if (this.approvals.get(id) === record && this.rememberReplayFailure(record, error)) {
+            this.emit('event', {
+              method: 'bridge/approval',
+              params: { threadId: m.params?.threadId }
+            });
+          }
+          return async () => {
+            throw error;
+          };
         })
       );
     }
     this.emit('event', { method: 'bridge/approval', params: { threadId: m.params?.threadId } });
   }
+  /** @param {import('./lifecycle-contracts.js').RequestRecord} record @param {unknown} error */
+  rememberReplayFailure(record, error) {
+    if (!(error instanceof HttpError)) return false;
+    if (error.code === 'question_owner_unavailable') this.replayStatus.set(record, 'unverified');
+    else if (error.code === 'delivery_unknown') this.replayStatus.set(record, 'unknown');
+    else return false;
+    return true;
+  }
+
   /** @param {import('./lifecycle-contracts.js').RequestSnapshot} snapshot */
   snapshot(snapshot) {
     if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return;
@@ -231,13 +250,15 @@ export class RequestLifecycle extends EventEmitter {
   views(threadId) {
     return [...this.approvals.values()]
       .filter((request) => request.params?.threadId === threadId)
-      .map(({ rpcId, ...request }) => ({
-        ...request,
-        status:
-          request.status === 'pending' && this.rpc.canRespond && !this.rpc.canRespond(rpcId)
-            ? 'offline'
-            : request.status
-      }));
+      .map((record) => {
+        const { rpcId, ...request } = record;
+        const offline =
+          request.status === 'pending' && this.rpc.canRespond && !this.rpc.canRespond(rpcId);
+        return {
+          ...request,
+          status: this.replayStatus.get(record) ?? (offline ? 'offline' : request.status)
+        };
+      });
   }
   /**
    * @param {string} id
@@ -351,7 +372,8 @@ export class RequestLifecycle extends EventEmitter {
     });
     const pending = this.answering.get(id);
     const epoch = this.rpc.epoch;
-    const write = async () => {
+    /** @param {()=>void} [beforeWrite] */
+    const write = async (beforeWrite) => {
       if (this.answering.get(id) !== pending || request.status !== 'sending') return;
       if (
         this.approvals.get(id) !== request ||
@@ -361,6 +383,7 @@ export class RequestLifecycle extends EventEmitter {
         return;
       // The signed phone can be revoked while the account probe is pending.
       assertDevice?.();
+      beforeWrite?.();
       attempted = true;
       return this.rpc.respond(request.rpcId, response);
     };
@@ -376,6 +399,11 @@ export class RequestLifecycle extends EventEmitter {
       return await outcome;
     } catch (e) {
       request.status = attempted ? 'unknown' : 'pending';
+      if (!attempted && this.rememberReplayFailure(request, e))
+        this.emit('event', {
+          method: 'bridge/approval',
+          params: { threadId: request.params?.threadId }
+        });
       throw e;
     }
   }
