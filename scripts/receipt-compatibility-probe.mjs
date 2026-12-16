@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
@@ -26,6 +27,75 @@ async function protectedState(directory, depth = 0, budget = { count: 0 }) {
     } else throw refusal();
   }
   return protectedFound;
+}
+
+// Only use the target's passive verifiers. Opening a live registry or a
+// legacy ScheduleStore can repair or migrate the state under examination.
+async function checkHandovers(payload, data, storage, cipher) {
+  const file = (name) => path.join(data, name);
+  const target = (name) => import(pathToFileURL(path.join(payload, 'src', name)).href);
+  const regular = async (name) => {
+    const stat = await fs.lstat(file(name));
+    if (!stat.isFile() || stat.isSymbolicLink()) throw refusal();
+  };
+  try {
+    await regular('schedules.json');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    const names = await fs.readdir(data);
+    if (
+      ['schedule-signing-key.pem', 'devices.json', 'device-audit.jsonl'].some((name) =>
+        names.includes(name)
+      )
+    )
+      throw refusal();
+    return;
+  }
+  const saved = JSON.parse(storage.readProtectedFile(file('schedules.json'), cipher));
+  if (!saved.audit?.events?.some((record) => record.handover)) return;
+  for (const name of ['schedule-signing-key.pem', 'devices.json', 'device-audit.jsonl'])
+    await regular(name);
+  const key = crypto.createPublicKey(
+    crypto.createPrivateKey(storage.readProtectedFile(file('schedule-signing-key.pem'), cipher))
+  );
+  const publicKey = key.export({ type: 'spki', format: 'pem' }).toString();
+  const schedule = await target('schedule-integrity.mjs');
+  const verified = schedule.verifyScheduleAudit(saved.audit, publicKey);
+  if (
+    saved.version !== 2 ||
+    !Array.isArray(saved.jobs) ||
+    schedule.canonical(saved.jobs.map((job) => job.id)) !==
+      schedule.canonical(saved.audit.events.at(-1).order) ||
+    saved.jobs.some((job) => schedule.auditHash(job) !== verified.hashes[job.id])
+  )
+    throw refusal();
+  const registry = JSON.parse(storage.readProtectedFile(file('devices.json'), cipher));
+  const log = await target('protected-logging.mjs');
+  const entries = log
+    .readProtectedLog(file('device-audit.jsonl'), cipher)
+    .toString('utf8')
+    .trimEnd()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const device = await target('device-attribution.mjs');
+  const result = device.verifyDeviceAudit(
+    {
+      format: 'codex-bridge-device-audit-v1',
+      installationId: registry.installationId,
+      head: registry.head,
+      publicKey,
+      entries
+    },
+    key
+  );
+  const transitions = (records) =>
+    schedule.canonical(records.filter((row) => row.handover).map((row) => row.handover));
+  if (
+    registry.version !== 1 ||
+    schedule.canonical([...result.devices.values()]) !== schedule.canonical(registry.devices) ||
+    transitions(entries) !== transitions(saved.audit.events)
+  )
+    throw refusal();
 }
 
 // protect is an in-process fixture seam only. The CLI accepts paths, never
@@ -63,6 +133,7 @@ export async function inspectTargetReceipts({ payload, data, protect }) {
       create: false,
       ...(protect ? { protect } : {})
     });
+    await checkHandovers(payload, data, storage, cipher);
     // A readable legacy envelope is not delivery-ready without migration.
     // This probe must never perform that migration on the target's behalf.
     if (receipt && reader.readReceiptFile(file, { cipher }).needsRewrite) throw refusal();
