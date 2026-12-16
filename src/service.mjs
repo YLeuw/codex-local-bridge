@@ -567,7 +567,7 @@ export class BridgeService extends EventEmitter {
       // subscribe only inside an existing editor owner or a loaded fallback.
       const alreadyOwned =
         this.rpc.hub?.routes.has(id) || ['idle', 'active'].includes(thread.status?.type);
-      if (connect && alreadyOwned) {
+      if (connect && alreadyOwned && !this.rpc.hub?.disputed?.has(id)) {
         await this.attach(id);
         controlled = true;
       }
@@ -936,6 +936,7 @@ export class BridgeService extends EventEmitter {
       this.config.nativeQueuedDispatch === true &&
       nativeControls &&
       this.editorHosts.status(scope.file).nativeDispatchVersion === 1;
+    const disputed = this.rpc.hub?.disputed?.has(id);
     const controlledRows = queueControls(rows, {
       nativeControls,
       nativeDispatch,
@@ -946,7 +947,7 @@ export class BridgeService extends EventEmitter {
       data: controlledRows.map((q) => ({
         id: q.id,
         clientUserMessageId: q.clientUserMessageId,
-        controls: q.controls,
+        controls: disputed ? undefined : q.controls,
         ...(q.source !== 'editor' && this.queues.needsAccountReview(id, q.id)
           ? { needsAccountReview: true }
           : {}),
@@ -954,8 +955,8 @@ export class BridgeService extends EventEmitter {
         input: this.publicItem(id, { id: q.id, type: 'userMessage', content: q.input }).content,
         ...(q.source === 'editor'
           ? {
-              nativeControls: nativeControls && !q.nativeFailure,
-              nativeDispatch: nativeDispatch && !q.nativeFailure,
+              nativeControls: !disputed && nativeControls && !q.nativeFailure,
+              nativeDispatch: !disputed && nativeDispatch && !q.nativeFailure,
               ...(scope ? { nativeRevision: scope.revision } : {})
             }
           : {})
@@ -1467,6 +1468,12 @@ export class BridgeService extends EventEmitter {
 
   async changeQueuedAttempt(id, body, dispatch) {
     checkId(id);
+    if (this.rpc.hub?.disputed?.has(id))
+      throw new HttpError(
+        409,
+        'Open this chat in its original editor before changing the queue.',
+        'owner_changed'
+      );
     if (body.queueRevision !== undefined) body = { ...body, nativeRevision: body.queueRevision };
     if (typeof body.queuedId === 'string' && body.queuedId.startsWith('editor-'))
       return this.changeNativeQueued(id, body, dispatch);

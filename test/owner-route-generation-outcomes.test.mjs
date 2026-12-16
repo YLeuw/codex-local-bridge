@@ -142,6 +142,30 @@ test('a replacement socket reusing the same editor identity cannot inherit its d
   assert.equal(sends,1);
 });
 
+test('opening a disputed chat reads history without trying to resume either editor', {timeout:5000}, async t=>{
+  const f=await fixture(t);
+  const first=await f.connect('first',['target'],true);
+  await f.connect('second',['target','other'],true);
+  const calls=[];
+  first.on('message',raw=>{
+    const frame=JSON.parse(raw);
+    calls.push(frame.method);
+    const result=frame.method==='thread/read'?{thread:{id:'target',status:{type:'idle'}}}:
+      frame.method==='thread/goal/get'?{goal:null}:
+      frame.method==='thread/queue/list'?{data:[{id:'one',input:[{type:'text',text:'Waiting'}]}],nextCursor:null}:
+      {data:[],nextCursor:null};
+    first.send(JSON.stringify({type:'reply',id:frame.id,result}));
+  });
+  const detail=await f.service.read('target');
+  assert.equal(detail.thread.id,'target');
+  assert.equal(detail.controlled,false);
+  assert.equal(detail.queue.data[0].input[0].text,'Waiting');
+  assert.equal(detail.queue.data[0].controls,undefined);
+  await assert.rejects(f.service.changeQueued('target',{queuedId:'editor-one',action:'delete'}),error=>error.code==='owner_changed');
+  assert.ok(calls.includes('thread/items/list'));
+  assert.ok(!calls.includes('thread/resume'));
+});
+
 test('a reconnecting mirror restores its free chats without stealing an active editor route', { timeout: 5000 }, async t => {
   const f = await fixture(t);
   const old = await f.connect('old', ['target', 'free']);
