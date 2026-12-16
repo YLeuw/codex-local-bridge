@@ -71,6 +71,9 @@ export class QueuedMessagesView {
       const card=el('article','queued-card');card.dataset.queuedId=q.id;
       card.append(el('h4','',`${index+1} · ${attempt?.status==='pending'?'Applying…':attempt?'Check action':q.starting?'Starting…':'Waiting'}`));
       card.append(el('p','',inputText(q.input)||'[Message with attachments]'));this.list.append(card);
+      if(q.needsAccountReview){
+        card.append(el('p','muted','No saved account. Check the message and Codex workspace before choosing '+(detail.activeTurn?'Steer':'Send now')+'. VS Code may still send it.'));
+      }
       const pictures=(q.input || []).filter(c=>c.type==='image' && c.url?.startsWith('/api/'));
       if(pictures.length){
         const images=el('div','message-images');

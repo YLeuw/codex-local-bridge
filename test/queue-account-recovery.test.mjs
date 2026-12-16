@@ -237,6 +237,10 @@ test('a crashed manual delivery holds only its matching row and chat after resta
     await settle();
     assert.deepEqual(f.starts, []);
     const rows = [];
+    // Both unrelated rows have their own authority. Neither inherits the manual hold.
+    const owner = next.journal.entries.get(requestId).ownerDigest;
+    next.service.queues.rememberOwner('another', 'row', owner);
+    next.service.queues.rememberOwner(thread, 'other', owner);
     next.service.rpc.request = async (method, params) =>
       rows.push([method, params.threadId, params.queuedSubmissionId]);
     await next.service.queues.startHead('another', 'row', () => true);
@@ -249,6 +253,99 @@ test('a crashed manual delivery holds only its matching row and chat after resta
     gate.resolve();
     await delivery;
   }
+});
+
+for (const immediate of [false, true]) {
+  test(
+    'an unbound queue head cannot inherit ' +
+      (immediate ? 'fallback' : 'idle') +
+      ' authority from a later receipt',
+    async (t) => {
+      const f = fixture(t);
+      await submit(f);
+      const { service, journal } = f.open();
+      const original = service.rpc.request;
+      const older = { id: 'legacy', input: [{ type: 'text', text: 'Review me' }] };
+      service.rpc.request = async (method, params) =>
+        method === 'thread/queue/list'
+          ? { data: [older, { id: 'row', clientUserMessageId: requestId }].slice(0, params.limit) }
+          : original(method, params);
+      if (immediate) service.nativeFallbackThreads.add(thread);
+      await service.recoverQueues(journal.entries.values());
+      await settle();
+      t.mock.timers.tick(60000);
+      await settle();
+      assert.deepEqual(f.starts, []);
+      const page = await service.queue(thread);
+      assert.equal(page.data[0].needsAccountReview, true);
+      assert.equal(Boolean(page.data[1].needsAccountReview), false);
+      const action = {
+        action: 'start',
+        queuedId: older.id,
+        queueRevision: page.data[0].controls.revision
+      };
+      older.input[0].text = 'Changed after review';
+      await assert.rejects(service.changeQueued(thread, action), {
+        code: 'queue_revision_conflict'
+      });
+      assert.deepEqual(f.starts, []);
+      const current = await service.queue(thread);
+      await service.changeQueued(thread, {
+        ...action,
+        queueRevision: current.data[0].controls.revision
+      });
+      assert.deepEqual(f.starts, [{ user: 'first', id: 'legacy' }]);
+    }
+  );
+}
+
+test('a recovered receipt without an owner cannot automatically run under the next login', async (t) => {
+  const f = fixture(t);
+  const { service, journal } = f.open();
+  await journal.run(requestId, 'send:' + thread, { mode: 'queue' }, async () => ({
+    threadId: thread,
+    status: 'queued',
+    queuedId: 'row'
+  }));
+  f.change('other');
+  await service.recoverQueues(journal.entries.values());
+  await settle();
+  t.mock.timers.tick(60000);
+  await settle();
+  assert.deepEqual(f.starts, []);
+  assert.equal((await service.queue(thread)).data[0].needsAccountReview, true);
+});
+
+test('reviewing a queued photo cannot steer a replacement image or delete the original row', async (t) => {
+  const f = fixture(t);
+  const { service } = f.open();
+  const input = [
+    { type: 'text', text: 'Same caption' },
+    { type: 'image', url: 'https://example.test/one' }
+  ];
+  const mutations = [];
+  service.rpc.request = async (method, params) => {
+    if (method === 'thread/queue/list') return { data: [{ id: 'legacy', input }] };
+    mutations.push([method, params]);
+    return {};
+  };
+  const [before] = (await service.queue(thread)).data;
+  const action = {
+    action: 'steer',
+    queuedId: before.id,
+    expectedTurnId: 'active',
+    queueRevision: before.controls.revision
+  };
+  input[1].url = 'https://example.test/two';
+  await assert.rejects(service.changeQueued(thread, action), { code: 'queue_revision_conflict' });
+  assert.deepEqual(mutations, []);
+  const [after] = (await service.queue(thread)).data;
+  await service.changeQueued(thread, { ...action, queueRevision: after.controls.revision });
+  assert.deepEqual(
+    mutations.map(([method]) => method),
+    ['turn/steer', 'thread/queue/delete']
+  );
+  assert.equal(mutations[0][1].input[1].url, 'https://example.test/two');
 });
 
 test('a definite refusal before dispatch leaves the queued message eligible under its original owner', async (t) => {

@@ -111,12 +111,18 @@ try{
   rows=rows.map(row=>row.source==='editor'?{...row,nativeControls:false}:row);await push();await page.waitForFunction(()=>document.querySelector('[data-queued-id="editor-one"] button')?.disabled===true);
   await page.locator('#message').fill('New phone native queue input');await page.locator('#queue').click();await page.waitForFunction(()=>document.querySelector('#message').value==='');
   const admitted=page.locator('.queued-card').filter({hasText:'New phone native queue input'});assert.equal(await admitted.count(),1,'A native snapshot preceding its receipt must not leave a duplicate optimistic row');assert.ok((await admitted.getAttribute('data-queued-id')).startsWith('editor-'));
+  rows=rows.map(row=>row.id==='external'?{...row,needsAccountReview:true}:row);
   controlled=true;await push();
+  await websiteCard.getByText('No saved account.',{exact:false}).waitFor();
+  assert.match(await websiteCard.textContent(),/before choosing Steer/);
+  assert.equal(await card.getByText('No saved account.',{exact:false}).count(),0);
   await websiteCard.locator('.queued-more summary').click();await websiteCard.getByRole('button',{name:'Edit message',exact:true}).click();
   await page.locator('#queue-edit-text').fill('Website caption with photo');await page.locator('#queue-edit-form').getByRole('button',{name:'Save',exact:true}).click();await page.locator('#queue-edit').waitFor({state:'hidden'});
   assert.equal(actions.at(-1).action,'edit');assert.equal(actions.at(-1).queueRevision,queueControls([rows.find(row=>row.id==='external')],{} )[0].controls.revision);assert.equal(await websiteCard.locator('img').count(),1);
   await websiteCard.getByRole('button',{name:'Steer',exact:true}).click();await page.getByText('Steer delivered.',{exact:true}).waitFor();assert.equal(actions.at(-1).expectedTurnId,activeTurn.id);
   activeTurn=null;await push();await websiteCard.getByRole('button',{name:'Send now',exact:true}).click();await page.getByText('Response started.',{exact:true}).waitFor();assert.equal(actions.at(-1).action,'start');
+  assert.match(await websiteCard.textContent(),/before choosing Send now/);
+  assert.equal(actions.at(-1).queueRevision,queueControls([rows.find(row=>row.id==='external')],{} )[0].controls.revision);
   assert.equal(await card.locator('button').count(),4);assert.equal(await card.getByRole('button',{name:'Edit message',exact:true,includeHidden:true}).isDisabled(),true);assert.equal(sockets,1);assert.equal(requests.filter(p=>p.endsWith('/queue')).length,0);assert.deepEqual(errors,[]);
   console.log('PASS iPhone 13 Pro unified queue controls, origin-neutral waiting labels, photos, revision-aware edit/priority and disabled controls during reconnection; one encrypted socket, zero HTTP control requests');
   await page.locator('#message').fill('Clipboard caption');await page.locator('#message').focus();
