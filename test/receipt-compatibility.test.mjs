@@ -90,6 +90,93 @@ async function fixture(t, { actualRuntime = false, composerReader = false } = {}
 }
 const protector = (bytes) => Buffer.from(bytes);
 
+async function refuseBeforeDispatch(journal, id, operation, input) {
+  const { withQueueDispatch } = await import('../src/queue-dispatch.mjs');
+  await assert.rejects(
+    journal.run(id, operation, input, () =>
+      withQueueDispatch(() => {
+        throw new Error('Synthetic stale queue revision');
+      })
+    ),
+    { code: 'queue_action_rejected' }
+  );
+}
+
+for (const family of ['queue', 'native-cleanup', 'native-fallback']) {
+  test(`${family} refusal survives compaction and only the identical retry can dispatch once`, async (t) => {
+    const f = await fixture(t);
+    const { inspectTargetReceipts } = await import('../scripts/receipt-compatibility-probe.mjs');
+    const keyFile = path.join(f.data, 'storage-key.dpapi');
+    await fs.writeFile(keyFile, key);
+    const id = 'synthetic_request_12345';
+    const operation = family + ':fixture';
+    const input = { queuedId: 'row1', action: 'start' };
+    const journal = f.journal();
+    await refuseBeforeDispatch(journal, id, operation, input);
+    const fingerprint = journal.entries.get(id).fingerprint;
+    async function checkReaders(oldReadable) {
+      const before = await fs.readFile(f.file);
+      const options = { ...f, protect: protector };
+      const readable = { compatible: true, receiptState: 'readable' };
+      if (oldReadable) assert.deepEqual(await inspectTargetReceipts(options), readable);
+      else await assert.rejects(inspectTargetReceipts(options), /receipt compatibility/i);
+      assert.deepEqual(await fs.readFile(f.file), before);
+      assert.deepEqual(
+        await inspectTargetReceipts({
+          ...options,
+          payload: fileURLToPath(new URL('../', import.meta.url))
+        }),
+        readable
+      );
+      assert.deepEqual(await fs.readFile(f.file), before);
+      assert.deepEqual(await fs.readFile(keyFile), key);
+    }
+    await checkReaders(false);
+    await journal.compact();
+    await checkReaders(false);
+    const reopened = f.journal();
+    const record = reopened.entries.get(id);
+    assert.equal(record.state, 'rejected');
+    assert.equal(record.fingerprint, fingerprint);
+    assert.equal(record.reconciliation.kind, 'queue-validation-before-dispatch');
+    let calls = 0;
+    const dispatch = async () => ({ accepted: ++calls });
+    await assert.rejects(reopened.run(id, operation, { ...input, queuedId: 'row2' }, dispatch), {
+      status: 409
+    });
+    assert.equal(calls, 0);
+    assert.deepEqual(await reopened.run(id, operation, input, dispatch), { accepted: 1 });
+    // The full journal still contains the original refusal until ordinary compaction.
+    await checkReaders(false);
+    await reopened.compact();
+    await checkReaders(true);
+    const final = f.journal();
+    assert.equal(final.entries.get(id).fingerprint, fingerprint);
+    assert.deepEqual(await final.run(id, operation, input, dispatch), { accepted: 1 });
+    assert.equal(calls, 1);
+  });
+}
+
+test(
+  'Windows verified rollback accepts a DPAPI journal then refuses the same journal after queue rejection',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const f = await fixture(t, { actualRuntime: true });
+    const { assertReceiptCompatibility } = await import('../src/receipt-compatibility.mjs');
+    const cipher = loadStorageCipher(f.data, { create: true });
+    const journal = new Journal(f.file, { cipher, autoCompact: false });
+    await journal.run('synthetic_accepted_12345', 'send:fixture', {}, async () => ({ ok: true }));
+    assert.equal((await assertReceiptCompatibility(f)).receiptState, 'readable');
+    await refuseBeforeDispatch(journal, 'synthetic_refused_12345', 'native-fallback:fixture', {});
+    const keyFile = path.join(f.data, 'storage-key.dpapi');
+    const before = await fs.readFile(f.file);
+    const keyBefore = await fs.readFile(keyFile);
+    await assert.rejects(assertReceiptCompatibility(f), /receipt compatibility/i);
+    assert.deepEqual(await fs.readFile(f.file), before);
+    assert.deepEqual(await fs.readFile(keyFile), keyBefore);
+  }
+);
+
 async function pendingIntent(f, { dpapi = false } = {}) {
   const { ComposerIntents } = await import('../src/composer-intents.mjs');
   if (!dpapi) await fs.writeFile(path.join(f.data, 'storage-key.dpapi'), key);
