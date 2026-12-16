@@ -8,6 +8,11 @@ import {
   protectedPurpose
 } from './protected-storage.mjs';
 
+// The writer and every restart/compaction reader must agree on which
+// operations can carry a proven refusal before any native mutation.
+export const isQueueOperation = (operation) =>
+  /^(?:queue|native-cleanup):[a-zA-Z0-9_-]{1,120}$/.test(operation);
+
 export const receiptPurpose = (index, previous) =>
   'receipts:' + index + ':' + (previous || '0'.repeat(64));
 export const receiptHash = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -49,7 +54,7 @@ export function readReceiptFile(file, { cipher, plaintext } = {}) {
     if (
       record.state === 'rejected' &&
       !(
-        /^queue:[a-zA-Z0-9_-]{1,120}$/.test(record.operation) &&
+        isQueueOperation(record.operation) &&
         record.reconciliation?.kind === 'queue-validation-before-dispatch' &&
         typeof record.error === 'string'
       ) &&

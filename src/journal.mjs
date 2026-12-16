@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import {
+  isQueueOperation,
   readReceiptFile,
   writeReceiptSnapshot,
   receiptPurpose,
@@ -234,7 +235,7 @@ export class Journal extends EventEmitter {
         });
         return result;
       } catch (e) {
-        const queueAction = /^(?:queue|native-cleanup):[a-zA-Z0-9_-]{1,120}$/.test(operation);
+        const queueAction = isQueueOperation(operation);
         const rejected = queueAction && queueWasNotDispatched(e);
         await this.append({
           id,

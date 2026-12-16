@@ -402,6 +402,14 @@ for (const state of ['changed', 'missing', 'changed-before-remove']) {
     assert.equal(errors.length, 1);
     assert.equal(next.journal.entries.get(id).state, 'complete');
     assert.deepEqual(f.starts, []);
+    if (state === 'changed-before-remove') {
+      const cleanupId = 'native_cleanup_' + hash([thread, row.id, 'one']);
+      const reopen = () => new Journal(f.file, { cipher: next.journal.cipher, autoCompact: false });
+      assert.equal(reopen().entries.get(cleanupId).state, 'rejected');
+      await next.journal.compact();
+      assert.equal(reopen().entries.get(cleanupId).state, 'rejected');
+      assert.equal(reopen().entries.get(id).state, 'complete');
+    }
     if (state !== 'missing') {
       next.journal.append = Object.getPrototypeOf(next.journal).append.bind(next.journal);
       f.change('first');
