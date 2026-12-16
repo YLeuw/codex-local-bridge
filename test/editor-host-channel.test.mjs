@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import http from 'node:http';import path from 'node:path';import os from 'node:os';import {once} from 'node:events';
 import {WebSocket,WebSocketServer} from 'ws';import {EditorHostHub} from '../src/editor-host-hub.mjs';import {EditorHostClient} from '../editor-owner/editor-host-client.cjs';
 import auth from '../editor-owner/editor-channel-auth.cjs';import {SecureChannel,encryptedProtocol} from '../public/channel-crypto.js';
+import {readFileSync} from 'node:fs';
 import {installLiveSocket} from '../src/live-socket.mjs';
 
 const queuePath=path.join(os.tmpdir(),'bridge-editor-channel-fixture','queued-follow-ups.json'),token='fixture-only',revision='a'.repeat(64);
@@ -13,6 +14,106 @@ async function fixture(t){
 }
 function client(t,url,nativeHost,extra={}){
  const instance=new EditorHostClient({getConnection:async()=>({url,token,queuePath,version:'fixture'}),getNativeHost:async()=>nativeHost,loadChannel,retryMs:100000,...extra});t.after(()=>instance.stop());return instance;
+}
+
+test('unsupported queue versions keep a read-only draft visible without issuing writes', async t => {
+  const {hub, url} = await fixture(t);
+  const expectedRevision = '11111111-2222-4333-8444-555555555555:1';
+  let writes = 0;
+  const editor = client(t, url, {
+    snapshot: async () => ({queueEditingVersion: 3, nativeDraftVersion: 1}),
+    draftSnapshot: async threadId => ({
+      draft: {threadId, text: 'Readable', revision: expectedRevision, canWriteText: false, hasRichContext: true},
+      preservesNativeContext: true
+    }),
+    async draftCompareAndSet() {
+      writes++;
+      return {applied: true, conflict: false, revision: expectedRevision.replace(':1', ':2')};
+    }
+  });
+  const online = once(editor, 'online');
+  editor.start();
+  await online;
+  assert.equal(hub.status(queuePath).reason, 'native_queue_unsupported');
+  assert.equal((await hub.draftSnapshot('owned')).draft.text, 'Readable');
+  assert.deepEqual(await hub.draftCompareAndSet('owned', {expectedRevision, text: 'Changed'}),
+    {applied: false, conflict: true});
+  assert.equal(writes, 0);
+  assert.equal((await hub.draftSnapshot('owned')).draft.text, 'Readable');
+});
+
+// Exercise the current client with historical labels. No old extension is loaded.
+const labels = JSON.parse(readFileSync(new URL('../docs/compatibility-targets.json', import.meta.url)));
+const controls = JSON.parse(readFileSync(new URL('../editor-owner/controls-package.json', import.meta.url)));
+for (const [operation, transient] of [['draft', false], ['queue', false], ['draft', true], ['queue', true]]) {
+  test(`${transient ? 'a transient editor' : 'a new editor'} joining during ${operation} lookup invalidates the pending write`, {timeout: 5000}, async t => {
+    const {hub, url} = await fixture(t);
+    const second = path.join(path.dirname(queuePath), 'second', 'queued-follow-ups.json');
+    hub.allowedQueueFiles = () => [queuePath, second];
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const expectedRevision = '11111111-2222-4333-8444-555555555555:1';
+    const writes = [];
+    async function join(file, version) {
+      async function pause() {
+        entered.resolve();
+        await release.promise;
+      }
+      const native = {
+        snapshot: async () => ({
+          queueEditingVersion: 2, nativeDraftVersion: 1, serverQueueVersion: 1,
+          nativeAdmissionVersion: 2, revision, ids: [], count: 0
+        }),
+        async serverQueueInfo() {
+          await pause();
+          return {serverQueueVersion: 1, ownsThread: true, observed: false};
+        },
+        async observeServerQueue() {},
+        async admit(request) {
+          writes.push(file);
+          return {status: 'queued', messageId: request.id, revision};
+        },
+        async draftSnapshot(threadId) {
+          await pause();
+          return {draft: {
+            threadId, text: 'Original', canWriteText: true,
+            hasRichContext: false, revision: expectedRevision
+          }, preservesNativeContext: true};
+        },
+        async draftCompareAndSet() {
+          writes.push(file);
+          return {applied: true, conflict: false, revision: expectedRevision.replace(':1', ':2')};
+        }
+      };
+      const editor = client(t, url, native, {
+        getConnection: async () => ({url, token, queuePath: file, version, companionVersion: controls.version})
+      });
+      const ready = once(editor, 'online');
+      editor.start();
+      await ready;
+      return editor;
+    }
+    await join(queuePath, labels.nativeEditor.observedCombination.codexExtension);
+    const submit = () => operation === 'draft'
+      ? hub.draftCompareAndSet('owned', {expectedRevision, text: 'New draft'})
+      : hub.admitQueue({threadId: 'owned', id: 'phone_message', text: 'New message', attachments: []});
+    const pending = submit();
+    await entered.promise;
+    const other = await join(second, 'future-unknown');
+    async function leave() {
+      const retired = once(hub, 'changed');
+      other.stop();
+      await retired;
+    }
+    if (transient) await leave();
+    release.resolve();
+    await assert.rejects(pending, error => error.code === 'native_queue_conflict');
+    assert.deepEqual(writes, []);
+    if (!transient) await leave();
+    const reply = await submit();
+    assert.equal(operation === 'draft' ? reply.applied : reply.status, operation === 'draft' ? true : 'queued');
+    assert.deepEqual(writes, [queuePath]);
+  });
 }
 
 test('a queue capability failure keeps the independently validated review channel available',async t=>{

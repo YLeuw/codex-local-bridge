@@ -20,6 +20,18 @@ Installers are unsigned. Fresh-PC, reboot, unfamiliar-user and physical-phone ac
 
 Queue inspector discovery is isolated in `editor-owner/native-discovery.cjs`; independent composer-provider discovery is in `editor-owner/native-view-discovery.cjs`. Both use same-process inspection without opening a listening debugger port. Private binding validation and execution stay inside the corresponding native adapters. Its capability-based interface separates readable state, queue editing, queued dispatch, admission and server-queue observation. This makes unsupported changes safer to contain, not stable across upstream releases. Core history/streaming and normal app-server operations do not depend on heap discovery. Use the existing per-capability opt-ins; no general permission to bypass a missing native interface is implied.
 
+## When editors change
+
+The PC checks the capabilities reported by each connected editor. A version label alone never enables a write. If an editor joins, leaves or changes its capabilities during an ownership lookup, refresh the queue or draft before retrying. Even a brief connection can change which editor owns a chat.
+
+| Negotiated feature | Stable connection | During an editor change |
+| --- | --- | --- |
+| Draft protocol 1 | A single composer can accept text with its current revision and write permission. Read-only text stays visible. | Discard the pending write and read the composer again. |
+| Queue editing 2, server queue 1, admission 2 | New native messages require a single confirmed owner. | Discard the pending admission and check ownership again. |
+| Unknown queue editing version | Queue writes are unavailable. A separately negotiated draft remains readable. | Recheck capabilities when the editor reconnects. |
+
+Run `node --test test/editor-host-channel.test.mjs` to exercise these cases with disposable encrypted connections. The [fixtures](../test/editor-host-channel.test.mjs) use the current companion code and simulated editor responses. They also cover reconnects with unchanged and changed extension versions. They do not start VS Code or certify a historical editor build.
+
 ## Versioned evidence
 
 The maintained targets are in [compatibility-targets.json](compatibility-targets.json). [CI](../.github/workflows/ci.yml) separately installs Codex CLI **0.173.0-alpha.4.1** and **0.174.0-alpha.17** with their pinned npm integrities, checks the same 15 request contracts plus approval/event methods against each exported experimental schema, and initializes an isolated read-only stdio connection for each version on Windows and Linux. It does not enqueue a prompt, invoke a model or use a signed-in account. Each platform run uploads a separate sanitized report for each version, containing its schema digest, exact CLI version and checked methods.
