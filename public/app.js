@@ -379,13 +379,36 @@ function renderHeader() {
 function renderApprovals() {
   pendingRequests.render(state.detail?.approvals || []);
 }
+function observeEnvelope(value) {
+  live.envelope(value);
+  // A delta can precede the new head. Never append it to the old run's text.
+  if (value.streamId && state.detail?.streamId && value.streamId!==state.detail.streamId &&
+      (value.method?.endsWith('Delta') || value.method?.endsWith('/delta'))) {
+    const id=value.params?.itemId;
+    if (id && !live.revisions.has(id)) items.delete(id);
+  }
+}
 function applyDetail(data, earlier = false) {
-  live.envelope(data);
+  const restarted = !earlier && !data.partialItems && data.streamId && state.detail?.streamId &&
+    data.streamId !== state.detail.streamId;
+  observeEnvelope(data);
+  if (restarted) {
+    // Keep already loaded history only when its head still overlaps.
+    // Never carry an opaque cursor or partially consumed page across runs.
+    const overlap=historyPaged && data.historyView===state.detail.historyView &&
+      data.items.some(entry=>items.has((entry.item||entry).id));
+    if (!overlap) {
+      for (const id of items.keys()) if (!live.revisions.has(id)) items.delete(id);
+      for (const [alias,id] of live.aliases) if (!items.has(id)) live.aliases.delete(alias);
+    }
+    historyPaged=Boolean(overlap && !state.historyCursor && !olderBacklog.length && !loadingHistory);
+    olderBacklog=[];
+  }
   if (!earlier && pushedQueue && pushedQueue.streamId === data.streamId && pushedQueue.revision > (data.queueRevision ?? data.revision)) data.queue = pushedQueue.queue;
-  if (!data.controlled && !data.observed && state.detail?.observed) data.observed = state.detail.observed;
+  if (!restarted && !data.controlled && !data.observed && state.detail?.observed) data.observed = state.detail.observed;
   const entries = data.items.map(itemObject).reverse();
   const firstView = !state.detail && !earlier;
-  if (!earlier && !data.partialItems && state.detail && entries.length &&
+  if (!restarted && !earlier && !data.partialItems && state.detail && entries.length &&
       (data.historyView !== state.detail.historyView || !entries.some(item => items.has(item.id)))) {
     items.clear(); live.revisions.clear(); historyPaged = false;
   }
@@ -436,11 +459,15 @@ async function refreshDetail() {
   const thread = state.threadId, generation = viewGeneration;
   if (!thread) return;
   const data = await api('/api/threads/'+thread);
-  if (generation === viewGeneration) applyDetail(data);
+  if (generation !== viewGeneration || (live.streamId && data.streamId && data.streamId!==live.streamId)) return;
+  if (data.streamId===state.detail?.streamId && data.revision < state.detail?.revision) return;
+  applyDetail(data);
 }
 async function loadHistory() {
   if (loadingHistory || (!state.historyCursor&&!olderBacklog.length)) return;
   const generation=viewGeneration,thread=state.threadId,button=$('older');
+  const epoch=state.detail?.streamId;
+  const sameEpoch=()=>epoch===state.detail?.streamId && (!live.streamId || !epoch || live.streamId===epoch);
   loadingHistory=true;historyPaged=true;button.disabled=true;button.textContent='Loading earlier messages…';
   const seen=new Set(),collected=[];let boundary=false,view=state.detail?.historyView,revision=live.revision;
   try {
@@ -448,7 +475,7 @@ async function loadHistory() {
       if(!olderBacklog.length){
         const cursor=state.historyCursor;if(seen.has(cursor))throw Error('History did not advance. Try loading it again.');seen.add(cursor);
         const page=await api('/api/threads/'+thread+'/history?cursor='+encodeURIComponent(cursor));
-        if(generation!==viewGeneration)return;
+        if(generation!==viewGeneration || !sameEpoch() || (page.streamId && epoch && page.streamId!==epoch))return;
         olderBacklog=page.items||[];state.historyCursor=page.nextCursor;view=page.historyView;revision=Math.max(revision,page.revision||0);
       }
       const part=promptSegment(olderBacklog);
@@ -458,6 +485,7 @@ async function loadHistory() {
     if(generation===viewGeneration){
       // Apply once, including partial progress on a failed read. A concurrent
       // snapshot cannot replace this click's cursor or scroll destination.
+      if(!sameEpoch())collected.length=0;
       if(collected.length)applyDetail({items:collected,nextCursor:state.historyCursor,revision,historyView:view},true);
       loadingHistory=false;button.disabled=false;button.textContent='Load earlier messages';button.hidden=!state.historyCursor&&!olderBacklog.length;
       const first=collected.slice().reverse().find(entry=>renderedItems.has((entry.item||entry).id));
@@ -999,7 +1027,11 @@ function receiveEvent(m) {
   if(m.method==='bridge/childStreamLimit'){notice('Some child outputs exceed the live subscription limit.',true);return;}
   if(m.method==='bridge/agentOutput'||m.method==='bridge/supervisorActivity'||m.method==='bridge/childTranscript'){childChats.event(m);return;}
   if(m.method==='bridge/queueDeferred'){notice(p.message||'Queue recovery needs attention. Your message was kept.',true);return;}
-  live.envelope(m);
+  if (m.method==='bridge/threadPatch' && m.streamId && state.detail?.streamId && m.streamId!==state.detail.streamId) {
+    subscribe();
+    return;
+  }
+  observeEnvelope(m);
   if (m.method === 'bridge/queueSnapshot') {
     pushedQueue = {streamId:m.streamId,revision:m.revision,queue:p.queue};
     if (state.detail) {
