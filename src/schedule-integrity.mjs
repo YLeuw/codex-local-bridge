@@ -18,14 +18,66 @@ function jobHashes(jobs){
   for(const job of jobs){if(!job||typeof job.id!=='string'||!/^[a-zA-Z0-9_-]+$/.test(job.id)||Object.hasOwn(hashes,job.id))fail();hashes[job.id]=auditHash(job);}
   return hashes;
 }
+// Walk backwards from the independently pinned current key. The outgoing
+// signer binds both tips, and the incoming signer signs the enclosing record.
+export function auditSigners(records, current, stream) {
+  let signer = current;
+  const keys = new Map(), seen = new Set();
+  const encode = key => key.export({ type: 'spki', format: 'pem' }).toString();
+  seen.add(encode(current));
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i];
+    if (!Object.hasOwn(record, 'handover')) continue;
+    const { signature, ...body } = record.handover;
+    if (
+      body.domain !== 'codex-bridge.audit-handover.v1' ||
+      body.to !== encode(signer) ||
+      typeof body.from !== 'string' || body.from.length > 128 ||
+      seen.has(body.from) ||
+      typeof signature !== 'string' || !/^[a-f0-9]{128}$/.test(signature) ||
+      (stream === 'device' && record.kind !== 'key-rotation') ||
+      (stream === 'schedule' && (!i || record.changes.length ||
+        record.stateHash !== records[i - 1].stateHash))
+    ) fail();
+    for (const tip of [body.schedule, body.device]) {
+      if (!Number.isSafeInteger(tip.sequence) || tip.sequence < 0 ||
+        (tip.sequence === 0 ? tip.hash !== null :
+          typeof tip.hash !== 'string' || !hex.test(tip.hash))) fail();
+    }
+    if (!body.schedule.sequence || body[stream].sequence !== i ||
+        body[stream].hash !== record.previous) fail();
+    const prior = crypto.createPublicKey(body.from);
+    if (prior.asymmetricKeyType !== 'ed25519' || encode(prior) !== body.from ||
+        !crypto.verify(null, Buffer.from(canonical(body)), prior, Buffer.from(signature, 'hex'))) fail();
+    keys.set(i, signer);
+    seen.add(body.from);
+    signer = prior;
+  }
+  return { initial: signer, changes: keys };
+}
+
+// Only call after verifying the complete record chain against the current pin.
+export function verifiedPrefixKey(records, sequence, current) {
+  if (!Number.isSafeInteger(sequence) || sequence < 0 || sequence > records.length)
+    throw Error('Invalid audit checkpoint sequence.');
+  for (let i = sequence; i < records.length; i++)
+    if (records[i].handover) return records[i].handover.from;
+  return current;
+}
+
 export function verifyScheduleAudit(audit,trustedPublicKey,checkpoint){
   const key=crypto.createPublicKey(trustedPublicKey);if(key.asymmetricKeyType!=='ed25519')fail();
   const publicKey=key.export({type:'spki',format:'pem'}).toString();
   if(audit.format!=='codex-bridge-schedule-audit-v1'||audit.publicKey!==publicKey||!Array.isArray(audit.events)||!audit.events.length)fail();
+  const signers = auditSigners(audit.events, key, 'schedule');
+  let signer = signers.initial;
   let previous=null;const hashes=Object.create(null);
   for(const [index,event]of audit.events.entries()){
+    signer = signers.changes.get(index) ?? signer;
+    if (checkpoint && checkpoint.head?.sequence === index + 1 &&
+        checkpoint.publicKey !== signer.export({type:'spki',format:'pem'}).toString()) fail();
     if(event.sequence!==index+1||event.previous!==previous||!hex.test(event.hash)||typeof event.signature!=='string'||!/^[a-f0-9]{128}$/.test(event.signature)||!Array.isArray(event.changes)||!hex.test(event.stateHash))fail();
-    if(auditHash(entryBody(event))!==event.hash||!crypto.verify(null,Buffer.from(event.hash,'hex'),key,Buffer.from(event.signature,'hex')))fail();
+    if(auditHash(entryBody(event))!==event.hash||!crypto.verify(null,Buffer.from(event.hash,'hex'),signer,Buffer.from(event.signature,'hex')))fail();
     const changed=new Set();
     for(const change of event.changes){
       if(typeof change.id!=='string'||!/^[a-zA-Z0-9_-]+$/.test(change.id)||changed.has(change.id)||change.before!==(hashes[change.id]||null)||(change.after!==null&&!hex.test(change.after)))fail();
@@ -35,7 +87,7 @@ export function verifyScheduleAudit(audit,trustedPublicKey,checkpoint){
   }
   const head=audit.events.at(-1);
   if(audit.head?.sequence!==head.sequence||audit.head?.hash!==head.hash)fail();
-  if(checkpoint&&(checkpoint.publicKey!==publicKey||!Number.isSafeInteger(checkpoint.head?.sequence)||checkpoint.head.sequence<1||audit.events[checkpoint.head.sequence-1]?.hash!==checkpoint.head.hash))fail();
+  if(checkpoint&&(!Number.isSafeInteger(checkpoint.head?.sequence)||checkpoint.head.sequence<1||audit.events[checkpoint.head.sequence-1]?.hash!==checkpoint.head.hash))fail();
   return {hashes,head:audit.head,publicKey};
 }
 

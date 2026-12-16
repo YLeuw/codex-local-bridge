@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { readProtectedFile, writeProtectedFile } from './protected-storage.mjs';
 import { appendProtectedLog, readProtectedLog } from './protected-logging.mjs';
-import { canonical } from './schedule-integrity.mjs';
+import { auditSigners, canonical, verifiedPrefixKey } from './schedule-integrity.mjs';
 import { apiUrl } from './input-security.mjs';
 import { HttpError } from './journal.mjs';
 
@@ -195,23 +195,28 @@ export function verifyDeviceAudit(audit, trustedPublicKey) {
       audit.entries.length > 100000
     )
       throw auditFailure();
-    const installationId = sha(key.export({ type: 'spki', format: 'der' }));
+    const signers = auditSigners(audit.entries, key, 'device');
+    let signer = signers.initial;
+    const installationId = sha(signer.export({ type: 'spki', format: 'der' }));
     if (audit.installationId !== installationId) throw auditFailure();
     const devices = new Map(),
       references = new Map();
     let previous = null;
     for (const [index, entry] of audit.entries.entries()) {
+      signer = signers.changes.get(index) ?? signer;
       const { hash, signature, ...body } = entry;
       if (
         entry.sequence !== index + 1 ||
         entry.previous !== previous ||
         !hex64.test(hash) ||
         sha(canonical(body)) !== hash ||
-        !verifyOperator(key, { hash }, signature)
+        !verifyOperator(signer, { hash }, signature)
       )
         throw auditFailure();
       const proof = entry.proof;
-      if (entry.kind === 'enrollment') {
+      if (entry.kind === 'key-rotation') {
+        if (!signers.changes.has(index)) throw auditFailure();
+      } else if (entry.kind === 'enrollment') {
         const device = entry.device;
         if (
           !device ||
@@ -250,7 +255,7 @@ export function verifyDeviceAudit(audit, trustedPublicKey) {
           proof?.kind !== 'local_operator' ||
           proof.payload.domain !== 'codex-bridge.device.operator.v1' ||
           proof.payload.installationId !== installationId ||
-          !verifyOperator(key, proof.payload, proof.signature)
+          !verifyOperator(signer, proof.payload, proof.signature)
         )
           throw auditFailure();
         references.set(hash, { kind: 'local_operator', payload: proof.payload });
@@ -351,6 +356,10 @@ export class DeviceAttribution {
             .map((line) => JSON.parse(line))
         : [];
     } else if (registry) throw auditFailure();
+    if (this.entries.some((entry) => entry.handover)) {
+      const { initial } = auditSigners(this.entries, this.publicKey, 'device');
+      this.installationId = sha(initial.export({ type: 'spki', format: 'der' }));
+    }
     const verified = verifyDeviceAudit(this.exportAudit(), this.publicKey);
     this.devices = verified.devices;
     if (registry) {
@@ -364,10 +373,11 @@ export class DeviceAttribution {
         throw auditFailure();
       const prefix = {
           ...this.exportAudit(),
+          publicKey: verifiedPrefixKey(this.entries, registry.head.sequence, this.publicPem),
           entries: this.entries.slice(0, registry.head.sequence),
           head: registry.head
         },
-        prior = verifyDeviceAudit(prefix, this.publicKey);
+        prior = verifyDeviceAudit(prefix, prefix.publicKey);
       if (canonical(registry.devices) !== canonical([...prior.devices.values()]))
         throw auditFailure();
     }
