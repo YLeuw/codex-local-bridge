@@ -53,6 +53,7 @@ test('unrelated extension inventory changes preserve the native connection while
   }
   const uri = (file) => ({ fsPath: file, toString: () => pathToFileURL(file).href });
   const vscode = {
+    workspace: { isTrusted: true },
     Uri: { file: uri, joinPath: (base, ...parts) => uri(path.join(base.fsPath, ...parts)) },
     extensions: {
       getExtension: (id) => {

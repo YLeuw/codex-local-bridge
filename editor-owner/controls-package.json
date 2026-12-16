@@ -4,6 +4,7 @@
   "publisher":"local",
   "version":"1.6.1",
   "engines":{"vscode":"^1.96.2"},
+  "capabilities":{"untrustedWorkspaces":{"supported":false}},
   "main":"./controls-extension.cjs",
   "activationEvents":["*","onStartupFinished","onView:chatgpt.sidebarView","onView:chatgpt.sidebarSecondaryView","onCustomEditor:chatgpt.conversationEditor","onCommand:codexBridge.refreshQueueConnection"],
   "extensionKind":["ui"],

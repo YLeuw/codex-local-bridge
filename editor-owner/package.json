@@ -4,6 +4,7 @@
   "publisher":"local",
   "version":"1.1.0",
   "engines":{"vscode":"^1.96.2"},
+  "capabilities":{"untrustedWorkspaces":{"supported":false}},
   "main":"./extension.cjs",
   "activationEvents":["*","onUri"],
   "extensionKind":["ui"]
