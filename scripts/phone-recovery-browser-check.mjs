@@ -20,7 +20,7 @@ try {
     });
     try {
       const page = await context.newPage(), requests = [], frames = [], errors = [];
-      let statuses = 0, sockets = 0;
+      let statuses = 0, sockets = 0, activeSocket;
       page.on('pageerror', error => errors.push(error.message));
       await page.clock.install();
       await page.route('**/*', async route => {
@@ -31,7 +31,7 @@ try {
           assert.equal(url.pathname, '/api/status', 'Only status may use HTTP in this fixture');
           assert.equal(route.request().method(), 'GET', 'No mutations permitted');
           statuses++;
-          if (disabled || statuses === 1) return route.fulfill({ status: 503, json: {
+          if (disabled || statuses === 1 || statuses === 3 || statuses === 4) return route.fulfill({ status: 503, json: {
             code: disabled ? 'phone_access_disabled' : 'backend_reconnecting',
             error: disabled ? 'Phone access is disabled.' : 'Synthetic temporary outage'
           } });
@@ -47,6 +47,7 @@ try {
           body: assetContents[asset[0]].toString().replaceAll('__BRIDGE_BUILD__', buildId) });
       });
       await page.routeWebSocket('**/api/live', socket => {
+        activeSocket = socket;
         sockets++;
         const channel = new SecureChannel('server');
         let receiving = Promise.resolve();
@@ -63,7 +64,7 @@ try {
               assert.ok(['/api/threads', '/api/schedules', '/api/attention'].includes(pathname),
                 `Unexpected encrypted read ${pathname}`);
               if (pathname === '/api/threads') result = { data: [{
-                id: 'synthetic-chat', name: 'Synthetic recovered conversation',
+                id: 'synthetic-chat', name: sockets === 1 ? 'Synthetic recovered conversation' : 'Recovered after network change',
                 cwd: 'fixture', status: { type: 'idle' }
               }], nextCursor: null };
             }
@@ -100,6 +101,12 @@ try {
         assert.ok(frames.some(frame => frame.path?.startsWith('/api/threads')));
         assert.equal(await page.locator('#phone-disabled').isVisible(), false);
         console.log('PASS Transient 503 recovers to normal app and synthetic chat through one encrypted WebSocket');
+        await activeSocket.close();
+        await page.getByText('Recovered after network change', {exact:true}).waitFor({timeout:15000});
+        assert.equal(statuses, 5, 'Two temporary gateway errors after socket loss must not end recovery');
+        assert.equal(sockets, 2, 'Only one new socket is opened');
+        assert.equal(await page.locator('#login').isVisible(), false);
+        console.log('PASS Warm WebKit reconnect survives repeated 503s, opens one replacement socket and renders a fresh chat list');
       }
       assert.deepEqual(errors, [], 'Production page must load without browser or encrypted-fixture errors');
     } finally { await context.close(); }
