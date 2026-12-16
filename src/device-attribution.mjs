@@ -294,12 +294,21 @@ export function verifyDeviceAudit(audit, trustedPublicKey) {
   }
 }
 
+// Individually valid chains can describe different signing generations.
+// Compare the entire sequence before any registry recovery or enrollment.
+export function requireMatchingHandovers(scheduleEvents, deviceEntries) {
+  const transitions = (records) => records.filter((row) => row.handover).map((row) => row.handover);
+  if (canonical(transitions(scheduleEvents)) !== canonical(transitions(deviceEntries)))
+    throw Error('Device and schedule signing key handovers differ.');
+}
+
 export class DeviceAttribution {
   #actors = new WeakMap();
   constructor({
     runtime,
     cipher,
     signingKey,
+    scheduleEvents,
     origin,
     now = Date.now,
     maxAuditBytes = 64 * 1024 * 1024
@@ -361,6 +370,7 @@ export class DeviceAttribution {
       this.installationId = sha(initial.export({ type: 'spki', format: 'der' }));
     }
     const verified = verifyDeviceAudit(this.exportAudit(), this.publicKey);
+    if (scheduleEvents !== undefined) requireMatchingHandovers(scheduleEvents, this.entries);
     this.devices = verified.devices;
     if (registry) {
       if (

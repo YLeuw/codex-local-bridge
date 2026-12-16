@@ -10,7 +10,7 @@ import {
 } from './schedule-integrity.mjs';
 import { readReceiptFile } from './receipt-store.mjs';
 import { logMagic, readProtectedLog } from './protected-logging.mjs';
-import { verifyDeviceAudit } from './device-attribution.mjs';
+import { requireMatchingHandovers, verifyDeviceAudit } from './device-attribution.mjs';
 import { readComposerIntents } from './composer-intents.mjs';
 import {
   loadStorageCipher,
@@ -501,11 +501,7 @@ async function verifySnapshot(
       manifest.files.some((entry) => entry.name === name)
     );
   let deviceRegistry;
-  const transitions = (records) =>
-    records.filter((record) => record.handover).map((record) => record.handover);
-  const scheduleTransitions = transitions(schedules.events);
-  if (!hasDeviceState && scheduleTransitions.length)
-    throw Error('Missing device handover history.');
+  if (!hasDeviceState) requireMatchingHandovers(schedules.events, []);
   if (!hasDeviceState && (deviceCheckpoint !== undefined || retained?.deviceHead))
     throw Error('Backup lacks the device history required by the retained checkpoint.');
   if (hasDeviceState) {
@@ -530,8 +526,7 @@ async function verifySnapshot(
         head: { sequence: entries.length, hash: entries.at(-1)?.hash ?? null }
       },
       verified = verifyDeviceAudit(audit, key);
-    if (canonical(scheduleTransitions) !== canonical(transitions(entries)))
-      throw Error('Device and schedule signing key handovers differ.');
+    requireMatchingHandovers(schedules.events, entries);
     if (
       retained?.deviceHead?.sequence > 0 &&
       entries[retained.deviceHead.sequence - 1]?.hash !== retained.deviceHead.hash

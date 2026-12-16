@@ -144,6 +144,14 @@ test('offline signing change publishes one protected snapshot and preserves the 
   assert.deepEqual(store.read().jobs, []);
   store.write({ jobs: [{ id: 'after' }] });
   assert.equal(store.export().head.sequence, 4);
+  const start = () => new DeviceAttribution({
+    runtime:restored,cipher:f.cipher,signingKey,origin,scheduleEvents:store.events
+  });
+  assert.equal(start().list()[0].status,'revoked');
+  await fs.unlink(path.join(restored,'devices.json'));
+  await fs.unlink(path.join(restored,'device-audit.jsonl'));
+  assert.throws(start,/handover/i);
+  await assert.rejects(fs.access(path.join(restored,'devices.json')),{code:'ENOENT'});
 });
 test('protected restore preserves revoked devices and pre-rotation signed checkpoints', async t => {
   const f = await fixture(t);
@@ -190,6 +198,10 @@ test('protected restore preserves revoked devices and pre-rotation signed checkp
     write('schedules.json',saved);
   }
   stage(authorize({...body,device:{sequence:0,hash:null}}));
+  const mixed=new ScheduleStore(file('schedules.json'),file('schedule-signing-key.pem'),{cipher:f.cipher});
+  mixed.read();
+  assert.throws(()=>new DeviceAttribution({runtime:f.runtime,cipher:f.cipher,origin,
+    signingKey:privateKey,scheduleEvents:mixed.events}),/handover/i);
   await assert.rejects(createStateBackup(f.runtime,options),/handover/i);
   stage(handover);
   const snapshot=await createStateBackup(f.runtime,options);
