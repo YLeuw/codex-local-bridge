@@ -72,6 +72,18 @@ try{
   assert.equal(await page.locator('#queued-panel').evaluate(node=>node.open),false);
   await page.locator('#queued-panel > summary').click();
   const card=page.locator('[data-queued-id="editor-one"]');await card.waitFor();assert.equal(await page.locator('#archive-chat').isDisabled(),false);
+  rows[0].nativeFailure=true;await push();
+  const review=card.getByText('Review retry',{exact:true});
+  await review.waitFor({timeout:3000});await review.click();
+  assert.equal(await card.getByRole('button',{name:'Steer'}).count(),0);
+  assert.equal(actions.length,0);
+  await card.getByRole('button',{name:'Queue with current account'}).click();
+  await page.waitForFunction(()=>document.body.innerText.includes('Message queued in Codex.'),null,{timeout:5000});
+  assert.equal(actions.length,1);
+  const reviewed=actions.pop();
+  assert.equal(reviewed.action,'recover');assert.equal(reviewed.queueRevision,nativeRevision);
+  assert.equal(reviewed.queuedId,'editor-one');assert.equal(reviewed.text,undefined);
+  delete rows[0].nativeFailure;await push();await review.waitFor({state:'detached'});
   if(process.argv.includes('--screenshot')){
     fs.mkdirSync(path.join(ROOT,'runtime'),{recursive:true});
     await page.setViewportSize({width:1040,height:740});

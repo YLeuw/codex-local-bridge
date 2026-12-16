@@ -49,7 +49,7 @@ export function readReceiptFile(file, { cipher, plaintext } = {}) {
     if (
       record.state === 'rejected' &&
       !(
-        /^(?:queue|native-cleanup):[a-zA-Z0-9_-]{1,120}$/.test(record.operation) &&
+        /^(?:queue|native-cleanup|native-fallback):[a-zA-Z0-9_-]{1,120}$/.test(record.operation) &&
         record.reconciliation?.kind === 'queue-validation-before-dispatch' &&
         typeof record.error === 'string'
       ) &&

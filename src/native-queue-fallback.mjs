@@ -1,9 +1,25 @@
 import crypto from 'node:crypto';
+import {HttpError} from './journal.mjs';
+import {withQueueDispatch} from './queue-dispatch.mjs';
+const hash=value=>crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const fallbackId=(id,row)=>'native_fallback_'+hash([id,row.id]);
 
 // Failure notifications come from native storage changes, never an interval.
 // Journal uncertainty is intentional: a lost acknowledgement must not resend.
 export class NativeQueueFallback {
-  constructor({editorQueue,journal,service,onError=()=>{}}){Object.assign(this,{editorQueue,journal,service,onError});this.pending=new Map();this.dirty=new Set();this.accepted=new Set();}
+  constructor({editorQueue,journal,service,onError=()=>{}}){
+    Object.assign(this,{editorQueue,journal,service,onError});
+    this.pending=new Map();this.dirty=new Set();this.accepted=new Set();
+    if(editorQueue.failedOwner) editorQueue.captureOwner=async id=>{
+      const current=this.service();
+      if(!current?.rpc?.beginDelivery || current.disposed || current.maintenance) return null;
+      if(current.rpc.hub && !current.rpc.hub.routes.has(id)) return null;
+      try {
+        const guard=await current.rpc.beginDelivery(id,{durable:true});
+        return await guard(owner=>current===this.service() && !current.disposed ? owner : null);
+      } catch { return null; }
+    };
+  }
   async recover(){for(const id of await this.editorQueue.failedThreads())await this.changed(id);}
   changed(id){
     this.dirty.add(id);
@@ -19,12 +35,37 @@ export class NativeQueueFallback {
     });
     this.pending.set(id,task);return task;
   }
+  review(id,body){
+    return withQueueDispatch(async dispatch=>{
+      const service=this.service();
+      if(!service?.rpc?.beginDelivery || service.config.nativeQueueControls===false)
+        throw new HttpError(409,'Queue recovery is unavailable.');
+      await service.queueRecovery;
+      if(service.pausedQueues.has(id))throw new HttpError(409,'The queue is paused.');
+      const scope=await this.editorQueue.scope(id);
+      const rows=(await this.editorQueue.failed(id)).filter(row=>'editor-'+row.id===body.queuedId);
+      if(!scope || !/^[a-f0-9]{64}$/.test(body.queueRevision) || body.queueRevision!==scope.revision || rows.length!==1 ||
+          !this.editorQueue.stillFailed(id,rows[0],scope.revision))
+        throw new HttpError(409,'The native queue changed. Check the message again.');
+      const row=rows[0];
+      service.preflightNativeFallback(id,row);
+      const guard=await service.nativeRecoveryGuard(id,row,scope.revision);
+      if(service!==this.service()||service.disposed||service.maintenance)throw new HttpError(409,'The connection changed.');
+      return dispatch(()=>this.submit(id,row,service,guard));
+    });
+  }
+  async submit(id,row,service,guard){
+    const requestId=fallbackId(id,row);
+    const result=await this.journal.run(requestId,'native-fallback:'+id,{signature:hash(row)},()=>service.fallbackNative(id,row,guard),{surface:'native_queue_failure'});
+    await this.accept(id,row,result,service,this.journal.entries.get(requestId)?.ownerDigest);
+    return result;
+  }
   async deliver(id){
     const service=this.service();if(!service||service.disposed||service.maintenance)return;await service.queueRecovery;if(service.disposed||service.maintenance||service!==this.service())return;
     for(const row of await this.editorQueue.failed(id)){
       if(service.disposed||service.maintenance||service!==this.service())return;
-      const requestId='native_fallback_'+crypto.createHash('sha256').update(JSON.stringify([id,row.id])).digest('hex');
-      const signature=crypto.createHash('sha256').update(JSON.stringify(row)).digest('hex');
+      const requestId=fallbackId(id,row);
+      const signature=hash(row);
       const previous=this.journal.entries.get(requestId);
       if(previous?.state==='complete'){
         const fingerprint=crypto.createHash('sha256').update(JSON.stringify(['native-fallback:'+id,{signature}])).digest('hex');
@@ -42,8 +83,10 @@ export class NativeQueueFallback {
       // Local context validation cannot submit anything. Keep it outside the
       // delivery journal so a known refusal does not become an uncertain send.
       service.preflightNativeFallback?.(id,row);
-      const result=await this.journal.run(requestId,'native-fallback:'+id,{signature},()=>service.fallbackNative(id,row),{surface:'native_queue_failure'});
-      await this.accept(id,row,result,service,this.journal.entries.get(requestId)?.ownerDigest);
+      let guard;
+      try { guard=await service.nativeRecoveryGuard?.(id,row); }
+      catch(error){this.onError(id,error);continue;}
+      await this.submit(id,row,service,guard);
     }
   }
   async accept(id,row,result,service,ownerDigest){

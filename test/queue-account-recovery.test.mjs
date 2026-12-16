@@ -11,6 +11,7 @@ import { StorageCipher } from '../src/protected-storage.mjs';
 import { NativeQueueFallback } from '../src/native-queue-fallback.mjs';
 import { createHash } from 'node:crypto';
 import { DeliveryOwners } from '../src/delivery-owners.mjs';
+import { EditorQueue } from '../src/editor-queue.mjs';
 
 const settle = () => new Promise(setImmediate);
 const thread = 'queue-owner-thread',
@@ -88,6 +89,187 @@ function fixture(t) {
     block: () => (hold = { entered: Promise.withResolvers(), release: Promise.withResolvers() })
   };
 }
+
+for (const scenario of [
+  'cold failure',
+  'cold waiting',
+  'live same',
+  'live switched',
+  'edited',
+  'interrupted',
+  'removed then failed',
+  'unrouted',
+  'switch during attach',
+  'remove during attach'
+]) {
+  test('native failure ownership: ' + scenario, async (t) => {
+    const f = fixture(t);
+    const { service, journal } = f.open();
+    const file = f.file + '.native';
+    const editor = new EditorQueue();
+    service.editorQueue = editor;
+    if (scenario === 'unrouted') service.rpc.hub = { routes: new Map() };
+    const errors = [],
+      adds = [];
+    service.advanceQueue = () => {};
+    const request = service.rpc.request;
+    service.rpc.request = async (method, params) => {
+      if (method === 'thread/queue/add') adds.push(params.input[0].text);
+      return request(method, params);
+    };
+    const fallback = new NativeQueueFallback({
+      editorQueue: editor,
+      journal,
+      service: () => service,
+      onError: (_, error) => errors.push(error)
+    });
+    const row = { id: 'editor-input', text: 'Original' };
+    const write = async (rows) => {
+      fs.writeFileSync(file, JSON.stringify({ [thread]: rows }));
+      await editor.load(file);
+      await settle();
+    };
+    try {
+      if (!scenario.startsWith('cold')) await write([]);
+      if (scenario !== 'cold failure') await write([row]);
+      if (scenario === 'removed then failed') await write([]);
+      if (scenario === 'interrupted') await write([{ ...row, pausedReason: 'interrupted' }]);
+      if (scenario === 'live switched' || scenario.startsWith('cold')) {
+        f.change('other');
+        service.rpc.invalidate();
+      }
+      await write([
+        { ...row, text: scenario === 'edited' ? 'Changed' : row.text, pausedReason: 'failed' }
+      ]);
+      if (scenario === 'switch during attach')
+        service.attach = async () => {
+          f.change('other');
+          service.rpc.invalidate();
+        };
+      if (scenario === 'remove during attach')
+        service.attach = async () => {
+          await write([]);
+        };
+      await fallback.changed(thread);
+      if (scenario === 'live same') {
+        assert.deepEqual(adds, ['Original']);
+        await fallback.changed(thread);
+        assert.deepEqual(adds, ['Original']);
+      } else {
+        assert.deepEqual(adds, []);
+        if (scenario.endsWith('during attach')) {
+          assert.equal([...journal.entries.values()][0].state, 'rejected');
+          assert.equal(
+            new Journal(f.file, { cipher: journal.cipher, autoCompact: false }).entries.size,
+            1
+          );
+        } else {
+          assert.equal(journal.entries.size, 0);
+          assert.equal((await editor.failed(thread)).length, 1);
+          assert.match(errors[0]?.message, /account|workspace/i);
+        }
+        if (scenario === 'live switched' || scenario === 'switch during attach') {
+          service.attach = async () => {};
+          f.change('first');
+          service.rpc.invalidate();
+          await fallback.changed(thread);
+          assert.deepEqual(adds, ['Original']);
+        }
+      }
+    } finally {
+      editor.close();
+      fs.rmSync(file, { force: true });
+    }
+  });
+}
+
+test('a reviewed failed row queues once with its original content and never steers', async (t) => {
+  const f = fixture(t);
+  const { service, journal } = f.open();
+  const editor = (service.editorQueue = new EditorQueue());
+  const file = f.file + '.native';
+  const row = { id: 'reviewed', text: 'From the editor', pausedReason: 'failed' };
+  const adds = [];
+  const request = service.rpc.request;
+  service.rpc.request = async (method, params) => {
+    if (method === 'thread/queue/add') adds.push(params);
+    return request(method, params);
+  };
+  service.advanceQueue = () => {};
+  const fallback = new NativeQueueFallback({
+    editorQueue: editor,
+    journal,
+    service: () => service
+  });
+  try {
+    fs.writeFileSync(file, JSON.stringify({ [thread]: [row] }));
+    await editor.load(file);
+    const body = {
+      action: 'recover',
+      queuedId: 'editor-reviewed',
+      queueRevision: (await editor.scope(thread)).revision,
+      text: 'Never use this'
+    };
+    await assert.rejects(
+      fallback.review(thread, { ...body, queueRevision: '0'.repeat(64) }),
+      /changed/i
+    );
+    service.pausedQueues.add(thread);
+    await assert.rejects(fallback.review(thread, body), /paused/i);
+    service.pausedQueues.delete(thread);
+    assert.deepEqual(adds, []);
+    await Promise.all([fallback.review(thread, body), fallback.review(thread, body)]);
+    await fallback.changed(thread);
+    assert.equal(adds.length, 1);
+    assert.equal(adds[0].clientUserMessageId, row.id);
+    assert.equal(adds[0].input[0].text, row.text);
+    assert.equal(f.starts.length, 0);
+    assert.equal(journal.entries.size, 1);
+  } finally {
+    editor.close();
+    fs.rmSync(file, { force: true });
+  }
+});
+
+test('a lost acknowledgement on a reviewed native failure cannot be replayed as a refusal', async (t) => {
+  const f = fixture(t);
+  const { service, journal } = f.open();
+  const editor = (service.editorQueue = new EditorQueue());
+  const file = f.file + '.native';
+  const request = service.rpc.request;
+  let adds = 0;
+  service.rpc.request = async (method, params) => {
+    if (method === 'thread/queue/add') {
+      adds++;
+      throw Object.assign(Error('lost after write'), { code: 'account_changed', status: 409 });
+    }
+    return request(method, params);
+  };
+  const fallback = new NativeQueueFallback({
+    editorQueue: editor,
+    journal,
+    service: () => service
+  });
+  try {
+    fs.writeFileSync(
+      file,
+      JSON.stringify({ [thread]: [{ id: 'lost', text: 'Once', pausedReason: 'failed' }] })
+    );
+    await editor.load(file);
+    const body = {
+      action: 'recover',
+      queuedId: 'editor-lost',
+      queueRevision: (await editor.scope(thread)).revision
+    };
+    await assert.rejects(fallback.review(thread, body), { code: 'delivery_unknown' });
+    await assert.rejects(fallback.review(thread, body), { code: 'delivery_unknown' });
+    assert.equal(adds, 1);
+    assert.equal([...journal.entries.values()][0].state, 'uncertain');
+  } finally {
+    editor.close();
+    fs.rmSync(file, { force: true });
+  }
+});
 
 async function submit(f) {
   const { journal, service } = f.open();

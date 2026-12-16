@@ -86,12 +86,12 @@ async function queueAction(action,item,detail,editedText) {
       ...(action==='edit'?{text:editedText,expectedText:item.controls.editText}:{})});
     if(!attempt)return;
     if(thread===state.threadId)queuedMessages.render(state.detail,false,true);
-    await api(attempt.path,attempt.body);
+    const outcome=await api(attempt.path,attempt.body);
     pendingQueueActions.success(attempt);
     const completedAction=attempt.body.action;
     if (thread===state.threadId) queuedMessages.accepted.delete(item.id);
     if (completedAction==='edit'&&editOwner&&queueEdit===editOwner) $('queue-edit').close();
-    notice(({reorder:'Queue order updated in Codex.',edit:'Queued message updated.',delete:'Queued message deleted.',steer:'Steer delivered.',start:'Response started.'})[completedAction]);
+    notice(({recover:outcome?.status==='already_delivered'?'This message was already delivered.':'Message queued in Codex.',reorder:'Queue order updated in Codex.',edit:'Queued message updated.',delete:'Queued message deleted.',steer:'Steer delivered.',start:'Response started.'})[completedAction]);
   } catch(e) {
     if(attempt)pendingQueueActions.failure(attempt,e);
     if (action==='edit') {if(editOwner&&queueEdit===editOwner)$('queue-edit-error').textContent=e.message;}

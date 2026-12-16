@@ -83,6 +83,15 @@ export class QueuedMessagesView {
       if(attempt?.status==='unknown')this.retryAction(card,q,detail);
       if (!this.onAction || q.starting || !q.controls) continue;
       const controls=q.controls;
+      if(controls.recover){
+        const review=el('details','queue-recovery');
+        review.append(el('summary','','Review retry'),el('p','muted','VS Code could not send this message. Check the message and current Codex account. Queueing it keeps the current response running.'));
+        const retry=el('button','subtle','Queue with current account');
+        retry.type='button';retry.disabled=Boolean(attempt);
+        retry.onclick=()=>this.onAction('recover',q,detail);
+        review.append(retry);card.append(review);
+        continue;
+      }
       const actions=el('div','queued-actions');
       const {order,offset,contiguous}=orders.get(controls.orderKey);
       if(order.length>1&&contiguous){

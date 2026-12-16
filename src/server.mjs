@@ -430,7 +430,10 @@ async function dispatchAction(req, method, url, getBody) {
     let operation, action;
     if (url.pathname === '/api/threads') { operation = 'create'; action = () => service.create(b); }
     else if (match?.[2] === 'send') { b=composerIntentRoutes.delivery(match[1],b);operation = `send:${match[1]}`; action = () => service.send(match[1], b); }
-    else if (match?.[2] === 'queue') { operation = `queue:${match[1]}`; action = () => service.changeQueued(match[1],b); }
+    else if (match?.[2] === 'queue') {
+      operation = `queue:${match[1]}`;
+      action = () => b.action==='recover' ? nativeFallback.review(match[1],b) : service.changeQueued(match[1],b);
+    }
     else if (match?.[2] === 'goal') {operation='goal:'+match[1];action=()=>service.goal(match[1],b);}
     else if (match?.[2] === 'settings') {operation='settings:'+match[1];action=()=>('model' in b||'effort' in b)?service.setModelSettings(match[1],b):service.setPlanMode(match[1],b.planMode);}
     else if (match?.[2] === 'implement-plan') {operation='implement-plan:'+match[1];action=()=>service.implementPlan(match[1],b);}

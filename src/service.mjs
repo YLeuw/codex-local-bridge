@@ -1072,8 +1072,36 @@ export class BridgeService extends EventEmitter {
     });
   }
 
-  async fallbackNative(id, row) {
-    return this.withQueue(id, () => this.fallbackNativeLocked(id, row));
+  async nativeRecoveryGuard(id, row, reviewedRevision) {
+    if (!this.rpc.beginDelivery) return (operation) => operation();
+    const expectedOwner = await this.editorQueue?.failedOwner?.(id, row);
+    if (!expectedOwner && !reviewedRevision)
+      throw new HttpError(
+        409,
+        'The original account is unknown. Open the queue and choose Review retry, or check the message in VS Code.',
+        'account_unavailable'
+      );
+    const guard = await this.rpc.beginDelivery(id, {
+      expectedOwner: expectedOwner ?? undefined,
+      durable: true
+    });
+    return (operation) =>
+      guard((owner) => {
+        if (
+          this.disposed ||
+          this.maintenance ||
+          this.pausedQueues.has(id) ||
+          !this.editorQueue.stillFailed(id, row, reviewedRevision)
+        )
+          throw new HttpError(409, 'The native queue changed or paused before fallback delivery.');
+        return operation(owner);
+      });
+  }
+
+  async fallbackNative(id, row, guard) {
+    return withQueueDispatch((mark) =>
+      this.withQueue(id, () => this.fallbackNativeLocked(id, row, guard, mark))
+    );
   }
 
   async reconcileNativeFallback(id, row, result, ownerDigest) {
@@ -1152,21 +1180,40 @@ export class BridgeService extends EventEmitter {
     return recordQueueOwner({ threadId: id, queuedId, status: 'queued' }, ownerDigest);
   }
 
-  async fallbackNativeLocked(id, row) {
+  async fallbackNativeLocked(id, row, guard, mark) {
     checkId(id);
     checkId(row.id);
     if (this.disposed)
       throw new HttpError(503, 'The Bridge connection changed. Refresh before retrying.');
     const input = this.preflightNativeFallback(id, row);
-    const dispatch = this.rpc.beginDelivery
-      ? await this.rpc.beginDelivery(id)
-      : (operation) => operation();
-    const existing = await this.rpc.request('thread/queue/list', { threadId: id, limit: 100 });
-    const queued = existing.data.find((q) => q.clientUserMessageId === row.id);
-    if (queued) {
-      this.waitingQueues.add(id);
-      return { threadId: id, queuedId: queued.id, status: 'queued' };
-    }
+    const dispatch = guard ?? (await this.nativeRecoveryGuard(id, row));
+    // A prior handoff can sit beyond the first page. A duplicate identity
+    // proves presence, not the account that originally submitted the row.
+    const seen = new Set();
+    let queueCursor;
+    do {
+      const existing = await this.rpc.request('thread/queue/list', {
+        threadId: id,
+        limit: 100,
+        ...(queueCursor ? { cursor: queueCursor } : {})
+      });
+      const queued = existing.data.find((q) => q.clientUserMessageId === row.id);
+      if (queued)
+        return dispatch(() => {
+          this.waitingQueues.add(id);
+          return { threadId: id, queuedId: queued.id, status: 'queued' };
+        });
+      queueCursor = existing.nextCursor;
+      if (
+        queueCursor &&
+        (typeof queueCursor !== 'string' || seen.has(queueCursor) || seen.size >= 100)
+      )
+        throw new HttpError(
+          409,
+          'Could not verify the full queue. Check the original message before retrying.'
+        );
+      seen.add(queueCursor);
+    } while (queueCursor);
     // Scan native user message identities before submitting a failed UI record.
     let cursor,
       pages = 0;
@@ -1216,14 +1263,18 @@ export class BridgeService extends EventEmitter {
     if (this.disposed)
       throw new HttpError(503, 'The Bridge connection changed. Refresh before retrying.');
     const accepted = await dispatch(async (ownerDigest) => {
-      const result = await this.rpc.request('thread/queue/add', {
-        threadId: id,
-        input,
-        clientUserMessageId: row.id,
-        ...(row.responsesapiClientMetadata
-          ? { responsesapiClientMetadata: row.responsesapiClientMetadata }
-          : {})
-      });
+      if (this.disposed || this.maintenance)
+        throw new HttpError(409, 'The native queue changed before fallback delivery.');
+      const result = await mark(() =>
+        this.rpc.request('thread/queue/add', {
+          threadId: id,
+          input,
+          clientUserMessageId: row.id,
+          ...(row.responsesapiClientMetadata
+            ? { responsesapiClientMetadata: row.responsesapiClientMetadata }
+            : {})
+        })
+      );
       return this.acceptedSubmission(id, result.queuedSubmission.id, ownerDigest);
     });
     this.waitingQueues.add(id);
