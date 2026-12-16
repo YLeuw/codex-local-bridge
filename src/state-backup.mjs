@@ -2,7 +2,12 @@ import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { canonical, ScheduleStore, verifyScheduleAudit } from './schedule-integrity.mjs';
+import {
+  canonical,
+  ScheduleStore,
+  verifyScheduleAudit,
+  verifiedPrefixKey
+} from './schedule-integrity.mjs';
 import { readReceiptFile } from './receipt-store.mjs';
 import { logMagic, readProtectedLog } from './protected-logging.mjs';
 import { verifyDeviceAudit } from './device-attribution.mjs';
@@ -475,7 +480,10 @@ async function verifySnapshot(
   // Both histories are signed. Require the externally retained head to be
   // an ancestor, since a valid older backup can omit later actions.
   if (scheduleCheckpoint !== undefined) {
-    const { head } = verifyScheduleAudit(scheduleCheckpoint, publicKey);
+    if (scheduleCheckpoint?.head?.sequence > schedules.events.length)
+      throw Error('Backup does not contain the retained schedule checkpoint.');
+    const pin = verifiedPrefixKey(schedules.events, scheduleCheckpoint?.head?.sequence, publicKey);
+    const { head } = verifyScheduleAudit(scheduleCheckpoint, pin);
     if (schedules.events[head.sequence - 1]?.hash !== head.hash)
       throw Error('Backup does not contain the retained schedule checkpoint.');
   }
@@ -484,6 +492,11 @@ async function verifySnapshot(
       manifest.files.some((entry) => entry.name === name)
     );
   let deviceRegistry;
+  const transitions = (records) =>
+    records.filter((record) => record.handover).map((record) => record.handover);
+  const scheduleTransitions = transitions(schedules.events);
+  if (!hasDeviceState && scheduleTransitions.length)
+    throw Error('Missing device handover history.');
   if (!hasDeviceState && (deviceCheckpoint !== undefined || retained?.deviceHead))
     throw Error('Backup lacks the device history required by the retained checkpoint.');
   if (hasDeviceState) {
@@ -508,6 +521,8 @@ async function verifySnapshot(
         head: { sequence: entries.length, hash: entries.at(-1)?.hash ?? null }
       },
       verified = verifyDeviceAudit(audit, key);
+    if (canonical(scheduleTransitions) !== canonical(transitions(entries)))
+      throw Error('Device and schedule signing key handovers differ.');
     if (
       retained?.deviceHead?.sequence > 0 &&
       entries[retained.deviceHead.sequence - 1]?.hash !== retained.deviceHead.hash
@@ -516,7 +531,12 @@ async function verifySnapshot(
         'Backup does not contain the retained device checkpoint. Check later revocations.'
       );
     if (deviceCheckpoint !== undefined) {
-      const { head } = verifyDeviceAudit(deviceCheckpoint, key);
+      if (deviceCheckpoint?.head?.sequence > entries.length)
+        throw Error(
+          'Backup does not contain the retained device checkpoint. Check later revocations.'
+        );
+      const pin = verifiedPrefixKey(entries, deviceCheckpoint?.head?.sequence, publicKey);
+      const { head } = verifyDeviceAudit(deviceCheckpoint, pin);
       if (head.sequence > 0 && entries[head.sequence - 1]?.hash !== head.hash)
         throw Error(
           'Backup does not contain the retained device checkpoint. Check later revocations.'

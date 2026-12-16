@@ -11,7 +11,8 @@ import {
   readProtectedFile,
   writeProtectedFile
 } from '../src/protected-storage.mjs';
-import { logMagic } from '../src/protected-logging.mjs';
+import { logMagic, appendProtectedLog } from '../src/protected-logging.mjs';
+import { auditHash } from '../src/schedule-integrity.mjs';
 import { ScheduleStore, canonical } from '../src/schedule-integrity.mjs';
 import { Journal } from '../src/journal.mjs';
 import { createStateBackup, verifyStateBackup, restoreStateBackup } from '../src/state-backup.mjs';
@@ -21,6 +22,54 @@ const token = 'synthetic-account-token-which-never-appears-in-output',
   session = 'fixture-authorized-local-device-session',
   origin = 'http://127.0.0.1:48999';
 const digest = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+test('protected restore preserves revoked devices and pre-rotation signed checkpoints', async t => {
+  const f = await fixture(t);
+  await action(f);
+  localOperator(f, 'revoke', f.authority.list()[0].id);
+  const deviceCheckpoint = f.authority.exportAudit();
+  const file = name => path.join(f.runtime, name);
+  const read = name => JSON.parse(readProtectedFile(file(name), f.cipher));
+  const write = (name, value) => writeProtectedFile(file(name), JSON.stringify(value), f.cipher);
+  const saved = read('schedules.json'), scheduleCheckpoint = structuredClone(saved.audit);
+  const {privateKey, publicKey} = crypto.generateKeyPairSync('ed25519');
+  const pin = publicKey.export({type:'spki',format:'pem'}).toString();
+  const body = {domain:'codex-bridge.audit-handover.v1',from:f.publicKey.toString(),to:pin,
+    schedule:scheduleCheckpoint.head,device:deviceCheckpoint.head};
+  const authorize = value => ({...value,signature:crypto.sign(null,Buffer.from(canonical(value)),f.signingKey).toString('hex')});
+  const handover = authorize(body);
+  function extend(audit, records, fields) {
+    const event = {sequence:audit.head.sequence+1, previous:audit.head.hash, ...fields};
+    const hash = auditHash(event);
+    const data = records==='entries' ? Buffer.from(canonical({hash})) : Buffer.from(hash,'hex');
+    const entry = {...event,hash,signature:crypto.sign(null,data,privateKey).toString('hex')};
+    audit[records].push(entry);
+    audit.head={sequence:entry.sequence,hash};
+    audit.publicKey=pin;
+    return entry;
+  }
+  const device=structuredClone(deviceCheckpoint);
+  const entry=extend(device,'entries',{kind:'key-rotation',handover});
+  appendProtectedLog(file('device-audit.jsonl'),JSON.stringify(entry)+'\n',f.cipher);
+  write('devices.json',{...read('devices.json'),head:device.head});
+  writeProtectedFile(file('schedule-signing-key.pem'),privateKey.export({type:'pkcs8',format:'pem'}),f.cipher);
+  function stage(proof) {
+    saved.audit=structuredClone(scheduleCheckpoint);
+    const {stateHash,order}=saved.audit.events.at(-1);
+    extend(saved.audit,'events',{handover:proof,changes:[],order,stateHash});
+    write('schedules.json',saved);
+  }
+  const options={cipher:f.cipher,version:'fixture'};
+  stage(authorize({...body,device:{sequence:0,hash:null}}));
+  await assert.rejects(createStateBackup(f.runtime,options),/handover/i);
+  stage(handover);
+  const snapshot=await createStateBackup(f.runtime,options);
+  const destination=file('restored');
+  await restoreStateBackup(file('backups/'+snapshot.backupId), destination, pin,
+    {cipher:f.cipher,scheduleCheckpoint,deviceCheckpoint});
+  const restored=new DeviceAttribution({runtime:destination,cipher:f.cipher,signingKey:privateKey,origin});
+  assert.equal(restored.list()[0].status,'revoked');
+  assert.equal(restored.installationId,deviceCheckpoint.installationId);
+});
 async function fixture(t) {
   const runtime = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-device-storage-')),
     cipher = new StorageCipher(crypto.randomBytes(32));

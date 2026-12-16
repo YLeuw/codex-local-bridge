@@ -261,9 +261,11 @@ Keep the latest receipt for each request identity, including completed, pending 
 
 **Before introducing automatic expiry**, require a durable minimum accepted request generation across every writer, offline client and supported restore path. Prove that a request older than the minimum fails before dispatch, including after a downgrade or restoration. Keep unresolved deliveries and referenced attachments until reconciled. Until all readers enforce this rule, preserve the identity index.
 
-**Before rotating a signing key**, preserve the original public key and all audit segments. The current device installation ID derives from the signing key, and existing enrollment proofs bind that ID. Replacing the key file invalidates those proofs. Current recovery rejects a different signing key.
+**Keep the original signing key and all audit segments.** There is no supported live rotation command. Replacing the key file alone breaks verification. The schedule and device readers understand a planned handover within the same installation. The original public key determines the installation ID throughout its lifetime.
 
-A future rotation needs a transition record signed by both keys that binds the old and new public keys, installation IDs, both audit heads and the receipt checkpoint. Retain the latest transition digest independently. Verify each historical signature with its original key and reject missing transitions, forks and older generations before activation. Require fresh enrollment for the new installation and carry forward revoked key IDs. If the old key is lost or compromised, require independent recovery review. A new key alone cannot attest to the old history.
+The outgoing signer binds both public keys and both prior audit heads. The incoming signer signs the enclosing records. Backup verification requires matching handovers in both histories and replays earlier approvals and revocations under their original keys. Keep an independent current public key and the latest audit heads. A trusted key alone cannot detect an older signed snapshot from the same signing period.
+
+The reader tests use synthetic histories. A live rotation still needs a protected generation switch, a retained receipt checkpoint across signing periods and recovery tests on either side of the switch. Treat a lost or compromised key as a separate recovery incident.
 
 Live log rotation also needs an atomic switch between verified generations. Keep the old generation readable until recovery from interruption on both sides of that switch has been demonstrated. Exporting segments alone does not lift the live device audit limit.
 

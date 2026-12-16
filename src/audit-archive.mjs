@@ -27,6 +27,7 @@ async function inspectArchive(dir, kind, key, tip) {
   const names = (await fs.readdir(dir)).sort();
   const records = [];
   let header;
+  let latestKey;
   for (const [index, name] of names.entries()) {
     const file = path.join(dir, name);
     if (name !== fileName(index) || !(await fs.lstat(file)).isFile())
@@ -47,12 +48,25 @@ async function inspectArchive(dir, kind, key, tip) {
       !segment.records.length
     )
       throw Error('Invalid or reordered archive segment.');
-    for (const record of segment.records) records.push(record);
+    for (const record of segment.records) {
+      if (record?.handover) {
+        if (index && record.handover.from !== latestKey)
+          throw Error('Archive signer changed without a matching handover.');
+        latestKey = record.handover.to;
+      }
+      records.push(record);
+    }
+    if (!index) {
+      if (latestKey && latestKey !== header?.publicKey)
+        throw Error('Archive header does not match its signer.');
+      latestKey = header?.publicKey;
+    }
   }
   if (!header || records.at(-1)?.hash !== tip)
     throw Error('Archive does not match the retained head.');
   const audit = {
     ...header,
+    publicKey: latestKey,
     [field(kind)]: records,
     head: { sequence: records.length, hash: tip }
   };
@@ -68,7 +82,17 @@ export async function appendAudit(dir, kind, audit, key, tip) {
   let offset = 0,
     index = 0;
   if (tip !== undefined) {
-    const { audit: retained, count } = await inspectArchive(dir, kind, key, tip);
+    // The verified incoming history authenticates the signer at the old tip.
+    // Never use a key supplied by the archive itself as a trust anchor.
+    const position = records.findIndex((record) => record.hash === tip);
+    if (position < 0) throw Error('Audit diverges from retained archive.');
+    const next = records.slice(position + 1).find((record) => record.handover);
+    const { audit: retained, count } = await inspectArchive(
+      dir,
+      kind,
+      next?.handover.from ?? key,
+      tip
+    );
     offset = retained.head.sequence;
     if (records[offset - 1]?.hash !== tip) throw Error('Audit diverges from retained archive.');
     if (offset === records.length) return { head: tip, appended: 0 };
