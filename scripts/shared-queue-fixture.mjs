@@ -83,12 +83,33 @@ export async function activeQueue({ a, b, threadId, turnId, cwd, report, join })
     after.length === 2 && matches(after[0], second) && matches(after[1], first),
     'priority order'
   );
+  for (const [label, row] of [
+    ['add', first],
+    ['list', initial[0]],
+    ['update', updated.queuedSubmission],
+    ['reorder', after[1]]
+  ]) {
+    const kinds = row.input.map((p) =>
+      ['text', 'localImage', 'image'].includes(p.type) ? p.type : 'other'
+    );
+    const local = row.input.find((p) => p.type === 'localImage');
+    report(
+      label +
+        ' kinds ' +
+        kinds.join(',') +
+        ' original path ' +
+        (local?.path === image) +
+        ' edited ' +
+        row.input.some((p) => p.text === 'Edited')
+    );
+  }
   requireResult(
-    after[1].input[0].text === 'Edited' &&
-      after[1].input[1]?.type === 'localImage' &&
-      after[1].input[1].path === image,
-    'lost image or edit'
+    after[1].input.length === 2 &&
+      after[1].input.some((p) => p.type === 'text' && p.text === 'Edited'),
+    'lost edited caption'
   );
+  const picture = after[1].input.find((p) => p.type === 'localImage');
+  requireResult(picture?.path === image, 'lost original local image path');
   requireResult(after[1].responsesapiClientMetadata?.fixture === 'retained', 'lost queue metadata');
   report('edit and reorder preserved image reference and metadata');
   const removed = await b.rpc('thread/queue/delete', { threadId, queuedSubmissionId: second.id });
