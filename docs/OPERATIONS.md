@@ -275,10 +275,12 @@ Use this only for a planned change with a trusted old key. Keep the original bac
 
 ```powershell
 node scripts/state-maintenance.mjs rotate-backup --backup $source --trusted-key $oldKey --manifest-sha256 $retainedHash --destination $newFolder
-node scripts/state-maintenance.mjs verify --backup "$newFolder/snapshot" --trusted-key "$newFolder/public-key.pem" --checkpoint-backup $source
+node scripts/state-maintenance.mjs verify-rotation --backup $source --trusted-key $oldKey --manifest-sha256 $retainedHash --destination $newFolder
 ```
 
-Choose a new private folder outside the source. Save the returned manifest hash and new public key independently after verification. A successful operation publishes `snapshot` by renaming a verified staging directory. If interrupted before publication, leave `snapshot.partial` unused and retry with the original backup in another new folder. If interrupted after publication, verify the existing snapshot against the original before deciding whether to keep it. Never combine files from two attempts.
+Choose a new private folder outside the source. The old signer records the source digest, new public key, backup ID and exact new manifest digest in `rotation.json`. The final rename publishes `snapshot`. Run the read-only `verify-rotation` command with the **original** public key and retained hash. It authenticates this record and checks the published files against the original backup. Save the returned manifest hash and new public key independently.
+
+If interrupted before publication, leave `snapshot.partial` unused and retry with the original backup in another new folder. If `snapshot` exists but the first command never returned, run only the second command to recover the result. A failed check means the output should stay offline. Never combine files from two attempts. Two complete rotations of one source can both be valid. Keep the chosen result separately to identify it later.
 
 Restore into a new directory using the current reader and the original checkpoint. The restore review guard remains active. During managed compatibility checks, the probe asks the target payload to verify rotated schedules and device records without opening a writer. Missing readers, inconsistent handovers or a missing signed history stop the check. Readers predating handover support need the original generation. Avoid activating two copies or rolling back over new deliveries or revocations.
 

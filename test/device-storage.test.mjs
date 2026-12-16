@@ -24,6 +24,59 @@ const token = 'synthetic-account-token-which-never-appears-in-output',
   session = 'fixture-authorized-local-device-session',
   origin = 'http://127.0.0.1:48999';
 const digest = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+test('recover a lost publication result using the old pin without accepting a sibling rotation', async (t) => {
+  const f = await fixture(t);
+  const { rotateBackup, verifyRotation } = await import('../src/rotate-backup.mjs');
+  const save = () => createStateBackup(f.runtime, { version: 'fixture', cipher: f.cipher });
+  const source = path.join(f.runtime, 'backups', (await save()).backupId);
+  const options = {
+    cipher: f.cipher,
+    manifestHash: digest(await fs.readFile(path.join(source, 'manifest.json')))
+  };
+  const output = path.join(f.runtime, 'published');
+  const sibling = path.join(f.runtime, 'sibling');
+  const recover = () => verifyRotation(source, output, f.publicKey, options);
+  const rename = fs.rename;
+  const mock = t.mock.method(fs, 'rename', async (from, to) => {
+    await rename(from, to);
+    if (path.basename(to) === 'snapshot') throw Error('lost result');
+  });
+  try {
+    await assert.rejects(rotateBackup(source, output, f.publicKey, options), /lost result/);
+  } finally {
+    mock.mock.restore();
+  }
+  const snapshot = path.join(output, 'snapshot');
+  const bytes = await fs.readFile(path.join(snapshot, 'manifest.json'));
+  const manifest = JSON.parse(bytes);
+  assert.deepEqual(await recover(), {
+    publicKey: manifest.publicKey,
+    backupId: manifest.backupId,
+    manifestHash: digest(bytes)
+  });
+  const other = path.join(f.runtime, 'backups', (await save()).backupId);
+  await assert.rejects(
+    verifyRotation(other, output, f.publicKey, {
+      cipher: f.cipher,
+      manifestHash: digest(await fs.readFile(path.join(other, 'manifest.json')))
+    })
+  );
+  await rotateBackup(source, sibling, f.publicKey, options);
+  const proof = path.join(output, 'rotation.json');
+  const original = await fs.readFile(proof);
+  await fs.copyFile(path.join(sibling, 'rotation.json'), proof);
+  await assert.rejects(recover());
+  const edited = JSON.parse(original);
+  edited.signature = '0'.repeat(128);
+  await fs.writeFile(proof, JSON.stringify(edited));
+  await assert.rejects(recover());
+  await fs.writeFile(proof, original);
+  await fs.copyFile(path.join(sibling, 'public-key.pem'), path.join(output, 'public-key.pem'));
+  await assert.rejects(recover());
+  await fs.writeFile(path.join(output, 'public-key.pem'), manifest.publicKey);
+  await fs.appendFile(path.join(snapshot, 'manifest.json'), ' ');
+  await assert.rejects(recover());
+});
 test('offline signing change publishes one protected snapshot and preserves the original and revoked identity', async (t) => {
   const f = await fixture(t);
   await action(f);
@@ -223,6 +276,20 @@ test(
     );
     assert.equal(verified.verified, true);
     assert.equal(verified.backupId, result.backupId);
+    assert.deepEqual(
+      run(
+        'verify-rotation',
+        '--backup',
+        source,
+        '--trusted-key',
+        pin,
+        '--manifest-sha256',
+        digest(await fs.readFile(path.join(source, 'manifest.json'))),
+        '--destination',
+        output
+      ),
+      result
+    );
     assert.ok(isProtected(await fs.readFile(path.join(snapshot, 'schedule-signing-key.pem'))));
     assert.deepEqual(
       await fs.readFile(path.join(snapshot, 'storage-key.dpapi')),

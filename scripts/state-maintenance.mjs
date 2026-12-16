@@ -8,12 +8,13 @@ import { localDeviceRequest } from './device-control.mjs';
 
 const [action, ...args] = process.argv.slice(2),
   options = {};
+const rotation = action === 'rotate-backup' || action === 'verify-rotation';
 try {
   for (let i = 0; i < args.length; i += 2) {
     if (
       ![
         '--runtime',
-        ...(action === 'rotate-backup' ? ['--manifest-sha256'] : []),
+        ...(rotation ? ['--manifest-sha256'] : []),
         '--backup',
         '--trusted-key',
         '--destination',
@@ -40,14 +41,15 @@ try {
     }
   };
 
-  if (action === 'rotate-backup') {
+  if (rotation) {
     const required = ['--backup', '--trusted-key', '--destination', '--manifest-sha256'];
     if (required.some((name) => !options[name]) || Object.keys(options).length !== required.length)
       throw Error(
-        'Use rotate-backup with --backup, --trusted-key, --manifest-sha256 and --destination.'
+        'Use ' + action + ' with --backup, --trusted-key, --manifest-sha256 and --destination.'
       );
-    const { rotateBackup } = await import('../src/rotate-backup.mjs');
-    const result = await rotateBackup(
+    const { rotateBackup, verifyRotation } = await import('../src/rotate-backup.mjs');
+    const operation = action === 'rotate-backup' ? rotateBackup : verifyRotation;
+    const result = await operation(
       options['--backup'],
       options['--destination'],
       await fs.readFile(options['--trusted-key']),
