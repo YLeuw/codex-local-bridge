@@ -53,6 +53,84 @@ function fixture(t, inject) {
   };
 }
 
+for (const stage of ['backend', 'first reply', 'concurrent reply', 'replay']) {
+  test(
+    'editing the ' + stage + ' cannot change a completed receipt or its compacted copy',
+    async (t) => {
+      const f = fixture(t, ({ append }) => append());
+      const original = { status: 'queued', detail: { ids: ['one', 'two'] } };
+      const backend = structuredClone(original);
+      const entered = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      let calls = 0;
+      const dispatch = async () => {
+        calls++;
+        entered.resolve();
+        await release.promise;
+        return backend;
+      };
+      const send = (journal = f.journal) => journal.run(requestId, operation, input, dispatch);
+      const first = send();
+      await entered.promise;
+      const concurrent = send();
+      await assert.rejects(
+        f.journal.run(requestId, operation, { ...input, text: 'Different' }, dispatch),
+        { status: 409 }
+      );
+      release.resolve();
+      const replies = {
+        backend,
+        'first reply': await first,
+        'concurrent reply': await concurrent,
+        replay: await send()
+      };
+      replies[stage].detail.ids.pop();
+      for (const [name, reply] of Object.entries(replies)) {
+        if (name !== stage) assert.deepEqual(reply, original, name + ' shared a mutable result');
+      }
+      assert.deepEqual(await send(), original);
+      assert.deepEqual(await send(f.reopen()), original);
+      await f.journal.compact();
+      assert.deepEqual(await send(f.reopen()), original);
+      assert.equal(calls, 1);
+    }
+  );
+}
+
+test('a lost client reply after durable completion returns the original receipt on retry', async (t) => {
+  const f = fixture(t, ({ append }) => append());
+  const expected = { status: 'queued', queuedId: 'original-accepted' };
+  let dispatches = 0;
+  const dispatch = async () => {
+    dispatches++;
+    return { ...expected };
+  };
+  const dropReply = async () => {
+    await f.journal.run(requestId, operation, input, dispatch);
+    assert.equal(f.reopen().entries.get(requestId).state, 'complete');
+    throw Error('Client disconnected before receiving the reply');
+  };
+  await assert.rejects(dropReply(), /Client disconnected/);
+  const reopened = f.reopen();
+  await assert.rejects(reopened.run(requestId, operation, { ...input, mode: 'steer' }, dispatch), {
+    status: 409
+  });
+  assert.deepEqual(await reopened.run(requestId, operation, input, dispatch), expected);
+  assert.equal(dispatches, 1);
+});
+
+test('mutation during receipt flush cannot alter the reply or the next compacted snapshot', async (t) => {
+  const result = { status: 'queued', ids: ['one'] };
+  const f = fixture(t, async ({ ordinal, append }) => {
+    if (ordinal === 2) result.ids.push('late');
+    await append();
+  });
+  const reply = await f.journal.run(requestId, operation, input, async () => result);
+  assert.deepEqual(reply.ids, ['one']);
+  await f.journal.compact();
+  assert.deepEqual(f.reopen().entries.get(requestId).result.ids, ['one']);
+});
+
 test('a rejected pending write prevents any backend action', async (t) => {
   const f = fixture(t, async ({ ordinal, append }) => {
     if (ordinal === 1) throw diskError();
