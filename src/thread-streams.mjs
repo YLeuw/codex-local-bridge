@@ -71,7 +71,12 @@ export class ThreadStreams {
     watch.listeners.add(send);
     if (watch.latest) { send(watch.latest); this.invalidate(id,0); }
     else if (!watch.busy) this.tick(watch);
+    let active = true;
     return () => {
+      // Socket cleanup can arrive after this chat has acquired a new watch
+      // or the same callback has subscribed again on a shared watch.
+      if (!active || this.watches.get(id) !== watch) return;
+      active = false;
       watch.listeners.delete(send);
       if (!watch.listeners.size) this.dispose(watch);
     };
