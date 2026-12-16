@@ -139,6 +139,7 @@ const scheduledEditor=new ScheduledEditor({
 });
 if(!restoreBlocked)try {
   scheduler = new MessageScheduler({
+    requireOwner: true,
     file: path.join(RUNTIME, 'schedules.json'),
     storage:new ScheduleStore(path.join(RUNTIME,'schedules.json'),path.join(RUNTIME,'schedule-signing-key.pem'),{cipher:storageCipher}),
     ready: () => Boolean(service && rpc?.ready && !schedulerError),
@@ -320,7 +321,7 @@ async function dispatchAction(req, method, url, getBody) {
   };
   if(url.pathname==='/api/schedules/audit'&&method==='GET'){requireScheduler();return scheduler.storage.export();}
   if (url.pathname === '/api/schedules' && method === 'GET') {
-    requireScheduler(); return { data: scheduler.list(url.searchParams.get('threadId')) };
+    requireScheduler(); return { data: scheduler.list(url.searchParams.get('threadId')), reviewCount: scheduler.reviewCount() };
   }
   const scheduleMatch = /^\/api\/schedules\/([a-zA-Z0-9_-]+)\/(cancel|update)$/.exec(url.pathname);
   if (method === 'POST' && (url.pathname === '/api/schedules' || scheduleMatch)) {

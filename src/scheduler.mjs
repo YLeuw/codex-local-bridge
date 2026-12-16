@@ -30,8 +30,10 @@ export function scheduleTime(local, zone = DEFAULT_TIME_ZONE, now = Date.now(), 
 // Claim on disk before dispatch. The delivery journal settles crash recovery:
 // a completed receipt is recovered, an uncertain receipt is never re-sent.
 export class MessageScheduler extends EventEmitter {
-  constructor({ file, deliver, ready = () => true, prepare, receipt, storage, now = Date.now }) {
-    super(); this.file = file; this.deliver = deliver; this.ready = ready;
+  constructor({ file, deliver, ready = () => true, prepare, receipt, storage, now = Date.now, requireOwner = false }) {
+    super();
+    this.requireOwner = requireOwner;
+    this.file = file; this.deliver = deliver; this.ready = ready;
     this.storage=storage;this.receipt = receipt; this.now = now; this.prepare=prepare;this.prepared=new Set();this.prepareRetry=new Map();this.generation=0; this.jobs = new Map(); this.running = false;
     const saved=storage?storage.read():fs.existsSync(file)?JSON.parse(fs.readFileSync(file,'utf8')):null;
     if (saved) {
@@ -67,6 +69,16 @@ export class MessageScheduler extends EventEmitter {
 
   changed(job) { this.arm(); this.emit('changed', { threadId: job.threadId, scheduleId: job.id }); }
 
+  needsReview(job) {
+    return this.requireOwner && job.status === 'scheduled' && !job.ownerDigest;
+  }
+
+  reviewCount() {
+    let count = 0;
+    for (const job of this.jobs.values()) if (this.needsReview(job)) count++;
+    return count;
+  }
+
   list(threadId) {
     if (threadId) checkId(threadId);
     return [...this.jobs.values()].filter(j => !threadId || j.threadId === threadId)
@@ -74,7 +86,16 @@ export class MessageScheduler extends EventEmitter {
         const ap = a.status === 'scheduled' || a.status === 'dispatching';
         const bp = b.status === 'scheduled' || b.status === 'dispatching';
         return ap !== bp ? (ap ? -1 : 1) : ap ? a.dueAt.localeCompare(b.dueAt) : b.createdAt.localeCompare(a.createdAt);
-      }).map(j => ({ ...listedJob(j), waitingForPc: j.status === 'scheduled' && Date.parse(j.dueAt) <= this.now() && !this.ready(j), waitingForEditor:Boolean(this.prepare&&j.status==='scheduled'&&Date.parse(j.dueAt)<=this.now()&&!this.prepared.has(j.id)) }));
+      }).map(j => {
+        const needsAccountReview = this.needsReview(j);
+        const due = !needsAccountReview && j.status === 'scheduled' && Date.parse(j.dueAt) <= this.now();
+        return {
+          ...listedJob(j),
+          needsAccountReview,
+          waitingForPc: due && !this.ready(j),
+          waitingForEditor: Boolean(due && this.prepare && !this.prepared.has(j.id))
+        };
+      });
   }
 
   get(id) {
@@ -147,7 +168,7 @@ export class MessageScheduler extends EventEmitter {
     const generation=this.generation;
     try {
       this.storage?.assertUnchanged();
-      const due = [...this.jobs.values()].filter(j => j.status === 'scheduled' && Date.parse(j.dueAt) <= this.now())
+      const due = [...this.jobs.values()].filter(j => j.status === 'scheduled' && !this.needsReview(j) && Date.parse(j.dueAt) <= this.now())
         .sort((a,b) => a.dueAt.localeCompare(b.dueAt) || a.createdAt.localeCompare(b.createdAt));
       for (const job of due) {
         if(generation!==this.generation)break;
@@ -193,7 +214,7 @@ export class MessageScheduler extends EventEmitter {
     const now = this.now();
     let next = Infinity;
     for (const job of this.jobs.values()) {
-      if (job.status !== 'scheduled') continue;
+      if (job.status !== 'scheduled' || this.needsReview(job)) continue;
       const due = Date.parse(job.dueAt);
       if (due > now) next = Math.min(next,due);
       else if(this.prepare&&!this.prepared.has(job.id))next=Math.min(next,Math.max(due,this.prepareRetry.get(job.id)||0));

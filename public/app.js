@@ -825,7 +825,7 @@ function openSchedule(job = null) {
   const timeZone = job?.timeZone || (state.status?.timeZoneConfigured ? state.status.timeZone : suggestedScheduleZone(state.status?.timeZone || 'UTC'));
   const now = new Date(Date.now() + (state.clockOffset || 0));
   scheduleDraft = { threadId, id:job?.id || null, timeZone, composerText:job ? null : $('message').value };
-  $('schedule-heading').textContent = job ? 'Edit scheduled message' : 'Schedule a message';
+  $('schedule-heading').textContent = job?.needsAccountReview ? 'Review scheduled message' : job ? 'Edit scheduled message' : 'Schedule a message';
   $('schedule-chat').textContent = job?.threadTitle || state.detail?.thread.name || state.detail?.thread.preview || 'Local chat';
   $('schedule-message').value = job?.text || $('message').value;
   $('schedule-time').value = job?.dueLocal || localScheduleValue(new Date(now.getTime()+5*60000),timeZone);
@@ -838,7 +838,10 @@ function openSchedule(job = null) {
   $('schedule-time-zone').replaceChildren(...scheduleZones(timeZone).map(zone=>{const option=document.createElement('option');option.value=option.textContent=zone;return option;}));
   $('schedule-time-zone').value=timeZone;
   $('schedule-zone').textContent = job?'This message keeps its saved time zone.':'Your phone’s time zone is suggested. You can choose another.';
-  $('save-schedule').textContent = job ? 'Save changes' : 'Schedule';
+  if (job?.needsAccountReview) {
+    $('schedule-zone').textContent = 'Check the Codex account and workspace on your PC. Saving will use that account. If the time has passed, choose Now or a new time.';
+  }
+  $('save-schedule').textContent = job?.needsAccountReview ? 'Schedule with current account' : job ? 'Save changes' : 'Schedule';
   $('save-schedule').disabled=false;
   $('schedule-error').hidden = true; scheduleExplanation();
   $('schedule-dialog').showModal(); $('schedule-message').focus();
@@ -901,14 +904,16 @@ function renderSchedules(container, jobs, global = false) {
     const card = el('article','schedule-card'); card.dataset.scheduleId = job.id;
     card.append(el('h3','', `${job.mode === 'queue' ? 'Queue' : 'Steer'} · ${scheduleTimeLabel(job)}`));
     if (global) card.append(el('p','',job.threadTitle));
-    const label = job.waitingForEditor ? 'Waiting for VS Code…' : job.waitingForPc ? 'Waiting for PC' : ({ scheduled:'Scheduled', dispatching:'Delivering…', delivered:job.mode === 'queue' ? 'Queued' : 'Steered', failed:'Not delivered', unknown:'Delivery uncertain', cancelled:'Cancelled' }[job.status] || job.status);
+    const label = job.needsAccountReview ? 'On hold · Check account' :
+      job.waitingForEditor ? 'Waiting for VS Code…' : job.waitingForPc ? 'Waiting for PC' : ({ scheduled:'Scheduled', dispatching:'Delivering…', delivered:job.mode === 'queue' ? 'Queued' : 'Steered', failed:'Not delivered', unknown:'Delivery uncertain', cancelled:'Cancelled' }[job.status] || job.status);
     card.append(el('p','schedule-status',label),el('p','',job.text.length > 200 ? job.text.slice(0,200)+'…' : job.text));
     if (job.text.length > 200) { const details = el('details'); details.append(el('summary','','Full message'),el('pre','',job.text)); card.append(details); }
     if (job.error) card.append(el('p','schedule-error',job.error));
-    if (job.preparationError) card.append(el('p','schedule-error',job.preparationError));
+    if (job.needsAccountReview) card.append(el('p','muted','This older schedule has no saved account. Review it before it can run.'));
+    else if (job.preparationError) card.append(el('p','schedule-error',job.preparationError));
     const buttons = el('div','schedule-buttons');
     if (job.status === 'scheduled') {
-      const edit = el('button','subtle','Edit'), cancel = el('button','subtle','Cancel');
+      const edit = el('button','subtle',job.needsAccountReview ? 'Review schedule' : 'Edit'), cancel = el('button','subtle','Cancel');
       edit.type = cancel.type = 'button'; edit.onclick = () => openSchedule(job);
       cancel.onclick = async () => {
         cancel.disabled = true;
@@ -927,6 +932,7 @@ async function refreshSchedules() {
   try {
     const all = $('schedules-dialog').open;
     const page = await api('/api/schedules' + (all || !requested ? '' : '?threadId='+encodeURIComponent(requested)));
+    $('all-schedules').textContent = page.reviewCount > 0 ? `Schedules · ${page.reviewCount} on hold` : 'Schedules';
     if (all) { allScheduleJobs = page.data; renderSchedules($('all-scheduled-messages'),allScheduleJobs.filter(job=>['scheduled','dispatching','failed','unknown'].includes(job.status)),true); }
     if (requested === state.threadId) {
       scheduleJobs = page.data.filter(job=>job.threadId===requested);
