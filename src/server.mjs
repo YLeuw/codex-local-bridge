@@ -66,7 +66,9 @@ if(storageCipher){installProtectedLogging(RUNTIME,storageCipher);await openPromp
 const uploadLifecycle=storageCipher?new UploadLifecycle({runtime:RUNTIME,cipher:storageCipher}):null;
 if(storageCipher)configureUploadStorage(storageCipher,{lifecycle:uploadLifecycle});
 const { version } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
-const journal = new Journal(path.join(RUNTIME,restoreBlocked?'guarded-receipts-unused':'receipts.jsonl'),{autoCompact:!restoreBlocked,cipher:storageCipher});
+const journal = new Journal(path.join(RUNTIME,restoreBlocked?'guarded-receipts-unused':'receipts.jsonl'),{
+  autoCompact:!restoreBlocked, cipher:storageCipher, checkpoint:!restoreBlocked
+});
 const stopRequests=new StopRequests({journal});
 const composerIntents=storageCipher?new ComposerIntents({runtime:RUNTIME,cipher:storageCipher}):null;
 const composerIntentRoutes=composerIntents?new ComposerIntentRoutes({store:composerIntents,journal,validateAndPinMedia:async ids=>{

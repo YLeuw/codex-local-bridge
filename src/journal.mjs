@@ -1,3 +1,4 @@
+import { ReceiptHead } from './receipt-head.mjs';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -54,7 +55,10 @@ export class Journal extends EventEmitter {
     });
     return true;
   }
-  constructor(file, { compactAfterBytes = 4 * 1024 * 1024, autoCompact = true, cipher } = {}) {
+  constructor(
+    file,
+    { compactAfterBytes = 4 * 1024 * 1024, autoCompact = true, cipher, checkpoint = false } = {}
+  ) {
     super();
     this.file = file;
     this.cipher = cipher;
@@ -63,9 +67,14 @@ export class Journal extends EventEmitter {
     this.writeFailure = null;
     this.compactAfterBytes = compactAfterBytes;
     this.autoCompact = autoCompact;
-    Object.assign(this, readReceiptFile(file, { cipher }));
+    const state = readReceiptFile(file, { cipher, withPrevious: checkpoint });
+    Object.assign(this, state);
     if (this.needsRewrite)
       throw Error('Protected legacy receipts require migration before delivery.');
+    if (checkpoint) {
+      this.head = new ReceiptHead(file, cipher);
+      this.head.verify(state, { enroll: true });
+    }
     queueMicrotask(() => this.maybeCompact());
   }
   maybeCompact() {
@@ -113,18 +122,27 @@ export class Journal extends EventEmitter {
       let bytes;
       try {
         bytes = await writeReceiptSnapshot(this.file, this.entries.values(), {
-          cipher: this.cipher
+          cipher: this.cipher,
+          beforeSwap: this.head && ((replacement) => this.head.commit(this, replacement))
         });
       } catch (cause) {
         // A failed rename may still have installed a new encrypted chain.
         // Only a verified unchanged original permits the next queued write.
         this.verifySnapshot(original);
+        if (this.head)
+          await this.head.commit(this).catch((cause) => {
+            throw this.failWrite(cause);
+          });
         throw cause;
       }
       this.cryptoTail = this.verifySnapshot({ records: this.entries.size, bytes, original: false });
       const before = this.records;
       this.records = this.entries.size;
       this.bytes = bytes;
+      if (this.head)
+        await this.head.commit(this).catch((cause) => {
+          throw this.failWrite(cause);
+        });
       this.trailingNewline = true;
       this.maintenanceError = null;
       return { before, after: this.records, bytes };
@@ -184,6 +202,12 @@ export class Journal extends EventEmitter {
       }
       try {
         await fs.promises.appendFile(this.file, line, { mode: 0o600, flush: true });
+        if (this.head)
+          await this.head.commit({
+            records: this.records + 1,
+            bytes: this.bytes + line.length,
+            cryptoTail: tail
+          });
       } catch (cause) {
         // A rejected append may have written some or all bytes before its flush
         // failed. Our index/hash tail is no longer authoritative. Keep the

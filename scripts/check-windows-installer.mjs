@@ -259,7 +259,11 @@ try {
   for (const [name, value] of Object.entries(tokens))
     await fs.writeFile(path.join(data, name), value);
   const cipher = loadStorageCipher(data),
-    journal = new Journal(path.join(data, 'receipts.jsonl'), { cipher, autoCompact: false });
+    journal = new Journal(path.join(data, 'receipts.jsonl'), {
+      cipher,
+      autoCompact: false,
+      checkpoint: (await fs.readdir(data)).includes('storage-policy.json')
+    });
   await journal.run('synthetic_completed_request', 'fixture', {}, async () => ({ ok: true }));
   journal.run('synthetic_pending_request', 'fixture', {}, async () => new Promise(() => {}));
   for (let i = 0; i < 50 && !journal.entries.has('synthetic_pending_request'); i++) await sleep(10);

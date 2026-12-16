@@ -65,7 +65,20 @@ export async function inspectTargetReceipts({ payload, data, protect }) {
     });
     // A readable legacy envelope is not delivery-ready without migration.
     // This probe must never perform that migration on the target's behalf.
-    if (receipt && reader.readReceiptFile(file, { cipher }).needsRewrite) throw refusal();
+    const state = reader.readReceiptFile(file, { cipher, withPrevious: true });
+    if (state.needsRewrite) throw refusal();
+    const names = await fs.readdir(data);
+    if (
+      names.includes('receipt-head.cbe') ||
+      (names.includes('storage-policy.json') &&
+        JSON.parse(await fs.readFile(path.join(data, 'storage-policy.json'), 'utf8'))
+          .receiptHead !== undefined)
+    ) {
+      const { ReceiptHead } = await import(
+        pathToFileURL(path.join(payload, 'src/receipt-head.mjs')).href
+      );
+      new ReceiptHead(file, cipher).verify(state);
+    }
     if (intents) {
       const target = await import(
         pathToFileURL(path.join(payload, 'src/composer-intents.mjs')).href
