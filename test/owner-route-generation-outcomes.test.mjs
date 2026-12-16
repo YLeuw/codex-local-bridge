@@ -325,6 +325,42 @@ test('concurrent schedule admissions share a fresh owner read and cannot proceed
   await assert.rejects(capture(),{code:'schedule_owner_unavailable'});
 });
 
+test('fallback callback IDs cannot replace or resolve another editor’s question', async t => {
+  const f = await fixture(t);
+  const editor = await f.connect('editor', ['native']);
+  accountFixture(editor);
+  const sent = [];
+  f.fallback.request = async () => ({requiresOpenaiAuth:false,account:null});
+  f.fallback.respond = async (id, result) => {
+    sent.push([id,result]);
+    f.fallback.emit('notification',{method:'serverRequest/resolved',params:{threadId:'target',requestId:id}});
+  };
+  const question = (threadId,id) => ({id,method:'item/commandExecution/requestApproval',
+    params:{threadId,turnId:'one',command:'fixture'}});
+  await f.native(editor,question('native',0));
+  const original = f.service.approvalViews('native');
+  assert.equal(original.length,1);
+  const ids = ['["owner","editor",0]','fallback:["owner","editor",0]','{"0":"owner","1":"editor","2":0}',0,'0'];
+  for (const id of ids) f.fallback.emit('request',question('target',id));
+  assert.deepEqual(f.service.approvalViews('native'),original);
+  const cards = f.service.approvalViews('target');
+  assert.equal(cards.length,ids.length);
+  for (const card of cards) await f.service.answer(card.id,{decision:'decline'});
+  assert.deepEqual(sent,ids.map(id=>[id,{decision:'decline'}]));
+  assert.deepEqual(f.service.approvalViews('target'),[]);
+  assert.deepEqual(f.service.approvalViews('native'),original);
+});
+
+test('an unrelated fallback resolution cannot clear an editor card with the same serialized ID', async t => {
+  const f = await fixture(t);
+  const editor = await f.connect('editor', ['native']);
+  accountFixture(editor);
+  await f.native(editor,{id:'7',method:'item/fileChange/requestApproval',params:{threadId:'native'}});
+  assert.equal(f.service.approvalViews('native').length,1);
+  f.fallback.emit('notification',{method:'serverRequest/resolved',params:{requestId:'["owner","editor","7"]'}});
+  assert.equal(f.service.approvalViews('native').length,1);
+});
+
 for (const mode of ['same','workspace','account','provider','signed-out']) {
   test('pending answer rechecks the original '+mode+' identity before replying', {timeout: 3000}, async t=>{
     const f=await fixture(t);

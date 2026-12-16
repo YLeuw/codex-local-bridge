@@ -1,3 +1,4 @@
+import { nativeScope as unscoped, originalFallback, scopeFallback } from './callback-ids.mjs';
 import {QuestionOwners} from './question-owners.mjs';
 import {DeliveryOwners} from './delivery-owners.mjs';
 import {EventEmitter} from 'node:events';
@@ -9,7 +10,6 @@ import {PendingNativeRequests} from './pending-native-requests.mjs';
 import {writeProtectedFile} from './protected-storage.mjs';
 
 const scoped=(owner,id)=>JSON.stringify(['owner',owner,id]);
-function unscoped(id){try{const v=JSON.parse(id);return v[0]==='owner'?v:null;}catch{return null;}}
 
 // The editor keeps its own matching Codex executable and initialization. This
 // connection branches JSON-RPC at the stdio boundary, never the webview DOM.
@@ -129,6 +129,11 @@ export class RoutedRpc extends EventEmitter {
         if(source===fallback && m.method==='account/updated')invalidate(fallback);
         const id=m.params?.threadId || m.params?.thread?.id;
         if(source===fallback && id && hub.routes.has(id))return;
+        if (source === fallback) {
+          if (event === 'request') m = {...m, id:scopeFallback(m.id)};
+          else if (m.method === 'serverRequest/resolved' && m.params)
+            m = {...m, params:{...m.params, requestId:scopeFallback(m.params.requestId)}};
+        }
         this.emit(event,m);
       };
       source.on(event,listener);this.bindings.push(()=>source.off(event,listener));
@@ -185,8 +190,8 @@ export class RoutedRpc extends EventEmitter {
     return routeEpoch===undefined?this.epoch:JSON.stringify(['fallback',routeEpoch,this.epoch]);
   }
   request(method,params={},timeout){const owner=this.hub.routes.get(params.threadId);return owner?this.hub.request(owner,method,params,timeout):this.fallback.request(method,params,timeout);}
-  respond(id,result){return unscoped(id)?this.hub.respond(id,result):this.fallback.respond(id,result);}
-  reject(id,message){return unscoped(id)?this.hub.respond(id,undefined,{code:-32601,message}):this.fallback.reject(id,message);}
+  respond(id,result){return unscoped(id)?this.hub.respond(id,result):this.fallback.respond(originalFallback(id),result);}
+  reject(id,message){return unscoped(id)?this.hub.respond(id,undefined,{code:-32601,message}):this.fallback.reject(originalFallback(id),message);}
   dispose(){for(const off of this.bindings)off();this.bindings=[];}
   close(){this.dispose();this.fallback.close();}
 }

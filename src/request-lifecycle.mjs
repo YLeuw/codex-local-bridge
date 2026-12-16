@@ -1,4 +1,5 @@
 // @ts-check
+import { nativeScope } from './callback-ids.mjs';
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import { HttpError } from './journal.mjs';
@@ -9,23 +10,6 @@ import { mcpToolApproval } from '../public/mcp-tool-approval.js';
 /** @typedef {import('./lifecycle-contracts.js').RequestPorts} RequestPorts */
 /** @param {import('./lifecycle-contracts.js').RpcId} id */
 const requestKey = (id) => JSON.stringify(id);
-/** @param {import('./lifecycle-contracts.js').RpcId} id
- * @returns {['owner',string,import('./lifecycle-contracts.js').RpcId]|null} */
-function nativeScope(id) {
-  if (typeof id !== 'string') return null;
-  try {
-    const value = JSON.parse(id);
-    if (
-      Array.isArray(value) &&
-      value.length === 3 &&
-      value[0] === 'owner' &&
-      typeof value[1] === 'string' &&
-      (typeof value[2] === 'string' || (typeof value[2] === 'number' && Number.isFinite(value[2])))
-    )
-      return ['owner', value[1], value[2]];
-  } catch {}
-  return null;
-}
 
 /** @param {import('./lifecycle-contracts.js').RequestRecord} request
  * @param {import('./lifecycle-contracts.js').RequestEnvelope | undefined} native */
