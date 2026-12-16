@@ -14,9 +14,9 @@ export class LiveSocket {
     ws.binaryType = 'arraybuffer';
     let receiving=Promise.resolve(),queuedFrames=0,queuedBytes=0,opened=false;
     const active=()=>!this.closed&&!this.ended&&ws.readyState===WebSocket.OPEN;
-    const opening = setTimeout(() => ws.close(),8000);
+    const opening = setTimeout(() => this.retire(),8000);
     ws.onopen = async () => {
-      try {const offer=await channel.offer();if(active())ws.send(offer);}catch{ws.close();}
+      try {const offer=await channel.offer();if(active())ws.send(offer);}catch{this.retire();}
     };
     ws.onmessage = ({data}) => {
       if(!active())return receiving;
@@ -24,7 +24,7 @@ export class LiveSocket {
       // WebCrypto yields while deriving keys. Queue the whole hello/event
       // handler, not just decryptions, so a first event cannot enter a second
       // handshake. Bounds also cover slow key derivation and bursty peers.
-      if(!Number.isSafeInteger(bytes)||bytes<1||queuedFrames>=256||queuedBytes+bytes>32*1024*1024){ws.close();return receiving;}
+      if(!Number.isSafeInteger(bytes)||bytes<1||queuedFrames>=256||queuedBytes+bytes>32*1024*1024){this.retire();return receiving;}
       queuedFrames++;queuedBytes+=bytes;
       receiving=receiving.then(async()=>{
         if(!active())return;
@@ -44,16 +44,23 @@ export class LiveSocket {
         clearTimeout(p.timer); this.pending.delete(m.id);
         if (m.error) p.reject(Object.assign(new Error(m.error),{status:m.status,code:m.code,threadId:m.threadId}));
         else p.resolve(m.result);
-      }).catch(()=>{ws.close();}).finally(()=>{queuedFrames--;queuedBytes-=bytes;});
+      }).catch(()=>{this.retire();}).finally(()=>{queuedFrames--;queuedBytes-=bytes;});
       return receiving;
     };
-    ws.onclose = () => {
+    const finish = () => {
       if(this.ended)return;
       this.ended=true;
       clearTimeout(opening);
       for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(this.lost(p.action)); }
       this.pending.clear();
       if (!this.closed) onClose();
+    };
+    ws.onclose = finish;
+    // The browser may wait for a close handshake long after our deadline.
+    // Retire locally so a stalled network cannot strand pending requests.
+    this.retire = () => {
+      if (this.ended) return;
+      try { ws.close(); } finally { finish(); }
     };
   }
   lost(action) {
@@ -82,7 +89,7 @@ export class LiveSocket {
       },3500);
       this.request(frame).then(value=>finish(resolve,value),error=>{
         if (settled) return;
-        if (!error.network || navigator.onLine===false) return finish(reject,error);
+        if (this.closed || !error.network || navigator.onLine===false) return finish(reject,error);
         recover().then(value=>finish(resolve,value),e=>finish(reject,e));
       });
     });
@@ -92,16 +99,16 @@ export class LiveSocket {
     if (!this.ready) return Promise.reject(this.lost(action));
     const id = ++this.sequence;
     return new Promise((resolve,reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(this.lost(action)); this.ws.close(); },action ? 45000 : 25000);
+      const timer = setTimeout(() => this.retire(),action ? 45000 : 25000);
       this.pending.set(id,{resolve,reject,timer,action});
       this.channel.seal({...frame,id}).then(data=>{
         if(this.pending.has(id)){
           if(this.ready)this.ws.send(data);
           else{clearTimeout(timer);this.pending.delete(id);reject(this.lost(action));}
         }
-      }).catch(()=>{clearTimeout(timer);this.pending.delete(id);reject(this.lost(action));this.ws.close();});
+      }).catch(()=>this.retire());
     });
   }
-  close() { this.closed = true; this.ws.close(); }
+  close() { this.closed = true; this.retire(); }
 }
 

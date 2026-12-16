@@ -1079,12 +1079,19 @@ function subscribe() {
     if (transport === socket && generation === viewGeneration && !e.network) notice(e.message,true);
   });
 }
+function connectedTransport() {
+  clearTimeout(reconnectTimer);
+  reconnectTimer=null;
+  state.reconnectFailures=0;
+  streamConnected=true;
+  renderHeader();
+}
 function startFallback() {
   if (state.phoneAccessDisabled) return;
   fallback?.close();
   const source = fallback = new EventSource('/api/events'+(state.threadId ? '?threadId='+encodeURIComponent(state.threadId) : ''));
   source.onmessage = ({data}) => { if (source === fallback) receiveEvent(JSON.parse(data)); };
-  source.onopen = () => { if (source === fallback) { streamConnected = true; renderHeader(); refreshStopReceipts(state.threadId);refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {});refreshAttention(); } };
+  source.onopen = () => { if (source === fallback) { connectedTransport(); refreshStopReceipts(state.threadId);refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {});refreshAttention(); } };
   source.onerror = () => { if (source === fallback) { closeTransport(); connectionLost(); } };
 }
 function connectEvents() {
@@ -1095,7 +1102,7 @@ function connectEvents() {
   let opened = false;
   const transport = socket = new LiveSocket(receiveEvent,() => {
     if (state.phoneAccessDisabled || socket !== transport) return;
-    opened = true; streamConnected = true; renderHeader(); subscribe();
+    opened = true; connectedTransport(); subscribe();
     refreshStopReceipts(state.threadId);
     refreshVisibleThreads().catch(() => {}); refreshSchedules().catch(() => {});refreshAttention();
   },() => {
@@ -1131,16 +1138,33 @@ function connectionLost() {
   if ($('app').hidden) { $('login').hidden = true; $('reconnecting').hidden = false; }
   scheduleReconnect();
 }
-function scheduleReconnect(delay = 1200) {
-  if (reconnectTimer || state.phoneAccessDisabled) return;
+function scheduleReconnect(delay) {
+  if (state.phoneAccessDisabled) return;
+  if (delay===0) {
+    // Safari can deliver pageshow, online and visibilitychange together.
+    if (state.checkingConnection) return;
+    clearTimeout(reconnectTimer);
+  } else {
+    if (reconnectTimer) return;
+    const failures=state.reconnectFailures || 0;
+    const ceiling=Math.min(30000,1200 * 2 ** failures);
+    delay=Math.floor(ceiling * (0.5 + Math.random() / 2));
+    state.reconnectFailures=Math.min(failures+1,5);
+  }
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
     if (state.phoneAccessDisabled) return;
+    state.checkingConnection=true;
     try {
       if (pairToken) await login(pairToken);
       else if (!initialized || $('app').hidden) await boot();
-      else { await refreshStatus(); connectEvents(); }
-    } catch (e) { if (e.network) scheduleReconnect(); }
+      else {
+        await refreshStatus();
+        if (!$('app').hidden) connectEvents();
+      }
+    } catch (e) {
+      if (e.network || [502,503,504].includes(e.status)) scheduleReconnect();
+    } finally { state.checkingConnection=false; }
   },delay);
 }
 function maybeUpdate(){

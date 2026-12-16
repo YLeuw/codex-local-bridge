@@ -39,7 +39,7 @@ function fixture(responses, warm = false) {
     location: { search: '' }, attachments: { items: draft.photos }, sendAttempt: attempt,
     document: { hidden: false },
     LiveSocket: class {
-      constructor(_receive, _opened, closed) { transports++; this.ready = false; this.closed = closed; }
+      constructor(_receive, opened, closed) { transports++; this.ready = false; this.opened = opened; this.closed = closed; }
       close() { closes++; }
     },
     EventSource: class { constructor() { transports++; } close() { closes++; } },
@@ -101,6 +101,65 @@ for (const warm of [false, true]) {
     assert.equal(f.context.sendAttempt, f.attempt);
   });
 }
+
+test('warm recovery survives repeated gateway failures with one jittered timer and no resubmission', async () => {
+  const f = fixture([
+    ...[502,503,504,503,502,504,503,503].map(status=>({status,body:{error:'Starting'}})),
+    {status:200,body:{backendReady:true}}
+  ],true);
+  const c=f.context;
+  c.socket=null;
+  c.Math={...Math,min:Math.min,floor:Math.floor,random:()=>0.5};
+  c.connectionLost();
+  const delays=[];
+  for(let n=0;n<9;n++){
+    assert.equal(f.timers.size,1,'one retry after failure '+n);
+    delays.push([...f.timers.values()][0].delay);
+    await f.tick();
+  }
+  assert.ok(delays[0]>0 && delays[0]<=1200);
+  assert.ok(delays[2]>delays[1] && delays[1]>delays[0]);
+  assert.ok(delays.every(ms=>ms<=30000));
+  assert.equal(delays.at(-1),delays.at(-2));
+  assert.equal(f.transports,1);
+  Object.assign(c,{subscribe(){},refreshStopReceipts(){},refreshVisibleThreads:async()=>{},refreshSchedules:async()=>{},refreshAttention(){}});
+  c.socket.opened();
+  c.socket.closed();
+  assert.equal([...f.timers.values()][0].delay,delays[0]);
+  assert.ok(f.requests.every(request=>request.method==='GET'));
+  assert.equal(c.sendAttempt,f.attempt);
+  assert.equal(f.element('message').value,f.draft.text);
+});
+
+test('foregrounding supersedes delayed retry and coalesces events during a status check',async()=>{
+  const f=fixture([{status:200,body:{}}],true),c=f.context;
+  c.socket=null;
+  c.connectionLost();
+  c.foreground();
+  c.foreground();
+  assert.equal(f.timers.size,1);
+  assert.equal([...f.timers.values()][0].delay,0);
+  const gate=Promise.withResolvers();
+  let probes=0;
+  c.refreshStatus=()=>{probes++;return gate.promise;};
+  const checking=f.tick();
+  c.foreground();
+  assert.equal(f.timers.size,0);
+  gate.resolve();
+  await checking;
+  assert.equal(probes,1);
+  assert.equal(f.transports,1);
+});
+
+test('separate clients spread their first retry within the same bounded window',()=>{
+  const delays=[0,0.999].map(sample=>{
+    const f=fixture([],true);
+    f.context.Math={min:Math.min,floor:Math.floor,random:()=>sample};
+    f.context.connectionLost();
+    return [...f.timers.values()][0].delay;
+  });
+  assert.ok(delays[0]>=600 && delays[0]<delays[1] && delays[1]<=1200);
+});
 
 test('a genuinely transient structured503 still recovers without replaying unsent input', async () => {
   const f = fixture([
