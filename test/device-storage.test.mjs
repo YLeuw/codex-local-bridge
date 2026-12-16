@@ -4,9 +4,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import {execFileSync} from 'node:child_process';
 import { DeviceAttribution, canonicalDevicePayload } from '../src/device-attribution.mjs';
 import {
   StorageCipher,
+  loadStorageCipher,
   isProtected,
   readProtectedFile,
   writeProtectedFile
@@ -22,6 +24,74 @@ const token = 'synthetic-account-token-which-never-appears-in-output',
   session = 'fixture-authorized-local-device-session',
   origin = 'http://127.0.0.1:48999';
 const digest = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
+test('offline signing change publishes one protected snapshot and preserves the original and revoked identity', async (t) => {
+  const f = await fixture(t);
+  await action(f);
+  localOperator(f, 'revoke', f.authority.list()[0].id);
+  const saved = await createStateBackup(f.runtime, { version: 'fixture', cipher: f.cipher });
+  const source = path.join(f.runtime, 'backups', saved.backupId);
+  const file = (dir, name) => path.join(dir, name);
+  const pin = async (dir) => digest(await fs.readFile(file(dir, 'manifest.json')));
+  const sourceHash = await pin(source);
+  const { rotateBackup } = await import('../src/rotate-backup.mjs');
+  const output = path.join(f.runtime, 'new-generation');
+  const rotate = (dir, hash = sourceHash) =>
+    rotateBackup(source, dir, f.publicKey, { cipher: f.cipher, manifestHash: hash });
+  await assert.rejects(rotate(output, '0'.repeat(64)), /manifest/i);
+  await assert.rejects(fs.access(output), { code: 'ENOENT' });
+  await assert.rejects(rotate(path.join(source, 'nested')), /outside/i);
+  const interrupted = path.join(f.runtime, 'interrupted');
+  const rename = fs.rename;
+  const mock = t.mock.method(fs, 'rename', async (from, to) => {
+    if (path.basename(to) === 'snapshot' && path.basename(path.dirname(to)) === 'interrupted')
+      throw Error('simulated interruption');
+    return rename(from, to);
+  });
+  try {
+    await assert.rejects(rotate(interrupted), /simulated interruption/);
+  } finally {
+    mock.mock.restore();
+  }
+  await assert.rejects(fs.access(path.join(interrupted, 'snapshot')), { code: 'ENOENT' });
+  const result = await rotate(output);
+  await assert.rejects(rotate(output), { code: 'EEXIST' });
+  assert.equal(await pin(source), sourceHash);
+  await verifyStateBackup(source, f.publicKey, { cipher: f.cipher });
+  assert.notEqual(result.publicKey, f.publicKey);
+  assert.equal(JSON.stringify(result).includes('PRIVATE KEY'), false);
+  const snapshot = path.join(output, 'snapshot');
+  assert.equal(await pin(snapshot), result.manifestHash);
+  await assert.rejects(verifyStateBackup(snapshot, f.publicKey, { cipher: f.cipher }), /signature/);
+  const twice = path.join(f.runtime, 'twice');
+  const second = await rotateBackup(snapshot, twice, result.publicKey, {
+    cipher: f.cipher,
+    manifestHash: result.manifestHash
+  });
+  const restored = path.join(f.runtime, 'restored-twice');
+  await restoreStateBackup(path.join(twice, 'snapshot'), restored, second.publicKey, {
+    cipher: f.cipher,
+    checkpointBackup: source
+  });
+  assert.ok(await fs.stat(path.join(restored, 'restore-review.json')));
+  const signingKey = readProtectedFile(path.join(restored, 'schedule-signing-key.pem'), f.cipher);
+  const authority = new DeviceAttribution({
+    runtime: restored,
+    cipher: f.cipher,
+    signingKey,
+    origin
+  });
+  assert.equal(authority.list()[0].status, 'revoked');
+  assert.equal(authority.installationId, f.authority.installationId);
+  assert.equal(authority.exportAudit().entries.at(-1).handover.manifestHash, result.manifestHash);
+  const store = new ScheduleStore(
+    path.join(restored, 'schedules.json'),
+    path.join(restored, 'schedule-signing-key.pem'),
+    { cipher: f.cipher }
+  );
+  assert.deepEqual(store.read().jobs, []);
+  store.write({ jobs: [{ id: 'after' }] });
+  assert.equal(store.export().head.sequence, 4);
+});
 test('protected restore preserves revoked devices and pre-rotation signed checkpoints', async t => {
   const f = await fixture(t);
   await action(f);
@@ -80,9 +150,89 @@ test('protected restore preserves revoked devices and pre-rotation signed checkp
   assert.equal(restored.list()[0].status,'revoked');
   assert.equal(restored.installationId,deviceCheckpoint.installationId);
 });
-async function fixture(t) {
+test('maintenance enrollment, operator approval and signed requests work after an offline signer change', async (t) => {
+  const f = await fixture(t);
+  const { rotateBackup } = await import('../src/rotate-backup.mjs');
+  const saved = await createStateBackup(f.runtime, { version: 'fixture', cipher: f.cipher });
+  const source = path.join(f.runtime, 'backups', saved.backupId);
+  const output = path.join(f.runtime, 'rotated');
+  const result = await rotateBackup(source, output, f.publicKey, {
+    cipher: f.cipher,
+    manifestHash: digest(await fs.readFile(path.join(source, 'manifest.json')))
+  });
+  const restored = path.join(f.runtime, 'restored');
+  await restoreStateBackup(path.join(output, 'snapshot'), restored, result.publicKey, {
+    cipher: f.cipher,
+    checkpointBackup: source
+  });
+  const signingKey = readProtectedFile(path.join(restored, 'schedule-signing-key.pem'), f.cipher);
+  const authority = new DeviceAttribution({
+    runtime: restored,
+    cipher: f.cipher,
+    signingKey,
+    origin
+  });
+  f.useAuthority(authority);
+  assert.equal((await action({ ...f, runtime: restored })).ok, true);
+  assert.equal(authority.list()[0].status, 'approved');
+  assert.equal(f.actions.length, 1);
+  const reopened = new DeviceAttribution({
+    runtime: restored,
+    cipher: f.cipher,
+    signingKey,
+    origin
+  });
+  assert.deepEqual(reopened.list(), authority.list());
+});
+test(
+  'Windows CLI publishes a verifiable offline generation with the original storage protection',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const f = await fixture(t, true);
+    const saved = await createStateBackup(f.runtime, { version: 'fixture', cipher: f.cipher });
+    const source = path.join(f.runtime, 'backups', saved.backupId);
+    const output = path.join(f.runtime, 'next-generation');
+    const pin = path.join(f.runtime, 'old.pem');
+    await fs.writeFile(pin, f.publicKey);
+    const run = (...args) =>
+      JSON.parse(
+        execFileSync(process.execPath, ['scripts/state-maintenance.mjs', ...args], {
+          encoding: 'utf8'
+        })
+      );
+    const result = run(
+      'rotate-backup',
+      '--backup',
+      source,
+      '--trusted-key',
+      pin,
+      '--destination',
+      output,
+      '--manifest-sha256',
+      digest(await fs.readFile(path.join(source, 'manifest.json')))
+    );
+    const snapshot = path.join(output, 'snapshot');
+    const verified = run(
+      'verify',
+      '--backup',
+      snapshot,
+      '--trusted-key',
+      path.join(output, 'public-key.pem'),
+      '--checkpoint-backup',
+      source
+    );
+    assert.equal(verified.verified, true);
+    assert.equal(verified.backupId, result.backupId);
+    assert.ok(isProtected(await fs.readFile(path.join(snapshot, 'schedule-signing-key.pem'))));
+    assert.deepEqual(
+      await fs.readFile(path.join(snapshot, 'storage-key.dpapi')),
+      await fs.readFile(path.join(source, 'storage-key.dpapi'))
+    );
+  }
+);
+async function fixture(t,windows=false) {
   const runtime = await fs.mkdtemp(path.join(os.tmpdir(), 'bridge-device-storage-')),
-    cipher = new StorageCipher(crypto.randomBytes(32));
+    cipher = windows?loadStorageCipher(runtime,{create:true}):new StorageCipher(crypto.randomBytes(32));
   t.after(async () => {
     const actual = await fs.realpath(runtime);
     if (
@@ -116,9 +266,9 @@ async function fixture(t) {
       readProtectedFile(path.join(runtime, 'schedule-signing-key.pem'), cipher)
     ),
     publicKey = crypto.createPublicKey(signingKey).export({ format: 'pem', type: 'spki' }),
-    authority = new DeviceAttribution({ runtime, cipher, signingKey, origin }),
     calls = [],
     actions = [];
+  let authority = new DeviceAttribution({ runtime, cipher, signingKey, origin });
   const fetch = async (url, options = {}) => {
     try {
       const target = new URL(url);
@@ -182,6 +332,7 @@ async function fixture(t) {
     signingKey,
     publicKey,
     authority,
+    useAuthority(value) { authority=value; },
     fetch,
     calls,
     actions,

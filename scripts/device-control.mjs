@@ -13,6 +13,7 @@ import {
   deviceAttachmentHash
 } from '../src/device-attribution.mjs';
 import { apiUrl } from '../src/input-security.mjs';
+import { verifyScheduleAudit, verifiedPrefixKey } from '../src/schedule-integrity.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const hash = (bytes) => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -110,6 +111,26 @@ function localSigner(ctx) {
     throw Error('The local operator signing key is unavailable.');
   return key;
 }
+function localInstallationId(ctx, key) {
+  const current = crypto.createPublicKey(key);
+  const id = hash(current.export({ type: 'spki', format: 'der' }));
+  const registry = path.join(ctx.runtime, 'devices.json');
+  if (!fs.existsSync(registry)) return id;
+  const stored = JSON.parse(readProtectedFile(registry, ctx.cipher));
+  if (stored.installationId === id) return id;
+  // The registry can indicate a rotation, but only the authenticated signer
+  // chain can establish the original challenge identity.
+  const { audit } = JSON.parse(
+    readProtectedFile(path.join(ctx.runtime, 'schedules.json'), ctx.cipher)
+  );
+  const pem = current.export({ type: 'spki', format: 'pem' }).toString();
+  verifyScheduleAudit(audit, pem);
+  const initial = crypto.createPublicKey(verifiedPrefixKey(audit.events, 0, pem));
+  const original = hash(initial.export({ type: 'spki', format: 'der' }));
+  if (stored.installationId !== original)
+    throw Error('Device registry and signing history disagree.');
+  return original;
+}
 function checkChallenge(payload, expected, installationId, origin) {
   if (
     !payload ||
@@ -140,8 +161,7 @@ async function operatorAction(ctx, action, deviceId, label) {
   )
     throw Error('Invalid device operation arguments.');
   const key = localSigner(ctx),
-    publicKey = crypto.createPublicKey(key),
-    installationId = hash(publicKey.export({ type: 'spki', format: 'der' })),
+    installationId = localInstallationId(ctx, key),
     challenge = await ctx.request('/api/devices/operator/challenge', {
       action,
       deviceId,
@@ -216,7 +236,7 @@ function localKey(ctx) {
 }
 async function enrollKey(ctx, signer) {
   const operator = localSigner(ctx),
-    installationId = hash(crypto.createPublicKey(operator).export({ type: 'spki', format: 'der' })),
+    installationId = localInstallationId(ctx, operator),
     challenge = await ctx.request('/api/devices/challenge');
   checkChallenge(
     challenge.payload,
@@ -298,9 +318,7 @@ export async function localDeviceRequest(runtime, target, body = {}, binary, opt
     nonce = pool.nonces?.[0];
   if (!nonce || nonce.nonce !== nonce.payloadBase?.nonce)
     throw Error('Bridge returned an invalid action nonce.');
-  const installationId = hash(
-    crypto.createPublicKey(localSigner(ctx)).export({ type: 'spki', format: 'der' })
-  );
+  const installationId = localInstallationId(ctx, localSigner(ctx));
   checkChallenge(
     nonce.payloadBase,
     { domain: 'codex-bridge.device.action.v1', deviceId: device.id, keyId: signer.keyId },
