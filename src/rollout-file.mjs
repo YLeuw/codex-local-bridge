@@ -15,14 +15,35 @@ async function boundary(handle, end) {
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
+async function sameLocation(absolute) {
+  const resolved = await fs.realpath(absolute);
+  if (path.relative(absolute, resolved) === '') return true;
+  if (process.platform !== 'win32') return false;
+
+  // Windows can supply an 8.3 alias for a long directory name. Check the
+  // differing entries themselves: a junction can have the same final file.
+  let given = absolute;
+  let canonical = resolved;
+  while (path.relative(given, canonical) !== '') {
+    if (path.dirname(given) === given || path.dirname(canonical) === canonical) return false;
+    if (path.basename(given).toLowerCase() !== path.basename(canonical).toLowerCase()) {
+      const [a, b] = await Promise.all([
+        fs.lstat(given, { bigint: true }),
+        fs.lstat(canonical, { bigint: true })
+      ]);
+      if (a.isSymbolicLink() || b.isSymbolicLink() || !a.ino || a.ino !== b.ino || a.dev !== b.dev)
+        return false;
+    }
+    given = path.dirname(given);
+    canonical = path.dirname(canonical);
+  }
+  return true;
+}
+
 export async function openRollout(file, previous) {
   const absolute = path.resolve(file);
   const entry = await fs.lstat(absolute);
-  if (
-    !entry.isFile() ||
-    entry.isSymbolicLink() ||
-    path.relative(absolute, await fs.realpath(absolute)) !== ''
-  )
+  if (!entry.isFile() || entry.isSymbolicLink() || !(await sameLocation(absolute)))
     throw unavailable();
   const handle = await fs.open(absolute, 'r');
   try {
