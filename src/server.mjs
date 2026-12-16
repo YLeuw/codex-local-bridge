@@ -157,7 +157,13 @@ const bridgeDrafts=new BridgeDrafts({runtime:RUNTIME,cipher:storageCipher,native
 let deviceAttribution;
 if(!restoreBlocked&&scheduler){
   scheduler.storage.export();
-  deviceAttribution=new DeviceAttribution({runtime:RUNTIME,cipher:storageCipher,signingKey:readProtectedFile(path.join(RUNTIME,'schedule-signing-key.pem'),storageCipher),origin:[...(config.publicOrigin?[config.publicOrigin]:[]),`http://127.0.0.1:${config.webPort}`,`http://localhost:${config.webPort}`,...(config.webHost==='::1'?[`http://[::1]:${config.webPort}`]:[])]});
+  deviceAttribution=new DeviceAttribution({
+    runtime:RUNTIME,
+    cipher:storageCipher,
+    scheduleEvents:scheduler.storage.events,
+    signingKey:readProtectedFile(path.join(RUNTIME,'schedule-signing-key.pem'),storageCipher),
+    origin:[...(config.publicOrigin?[config.publicOrigin]:[]),`http://127.0.0.1:${config.webPort}`,`http://localhost:${config.webPort}`,...(config.webHost==='::1'?[`http://[::1]:${config.webPort}`]:[])]
+  });
 }
 process.once('exit',()=>uploadLifecycle?.stop());
 const automaticMaintenance=new AutomaticMaintenance(maintenance,{enabled:config.automaticBackups!==false});
