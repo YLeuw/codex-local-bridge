@@ -137,6 +137,7 @@ jobs:
             node scripts/check-upstream.mjs --codex "$RUNNER_TEMP/codex-probe-$version/node_modules/@openai/codex/bin/codex.js" --lock "$RUNNER_TEMP/codex-probe-$version/package-lock.json" --output "$RUNNER_TEMP/upstream-$version.json"
           done
       - name: Exercise two clients against isolated local model fixtures
+        timeout-minutes: 2
         if: runner.os == 'Linux' && github.event_name == 'pull_request'
         env:
           RUNNER_ENVIRONMENT: ${{ runner.environment }}

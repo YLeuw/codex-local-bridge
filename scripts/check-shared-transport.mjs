@@ -153,7 +153,13 @@ async function probe() {
   const home = await fs.mkdtemp(path.join(root, 'isolated-shared-'));
   const cwd = path.join(home, 'workspace');
   await fs.mkdir(cwd);
-  const env = { PATH: process.env.PATH, HOME: home, CODEX_HOME: home, LANG: 'C.UTF-8' };
+  const env = {
+    PATH: process.env.PATH,
+    HOME: home,
+    CODEX_HOME: home,
+    LANG: 'C.UTF-8',
+    RUNNER_TRACKING_ID: process.env.RUNNER_TRACKING_ID
+  };
   check(
     execFileSync(process.execPath, [binary, '--version'], { env, cwd, encoding: 'utf8' }).trim() ===
       'codex-cli ' + version,
@@ -202,8 +208,9 @@ async function probe() {
     check(child.exitCode === null, 'server exited');
     const status = await new Promise((resolve) => {
       const ws = new WebSocket(url, { handshakeTimeout: 1000 });
-      ws.on('unexpected-response', (_, res) => {
-        res.resume();
+      ws.on('unexpected-response', (request, res) => {
+        // ws leaves the HTTP connection to the caller when this event is handled.
+        request.destroy();
         resolve(res.statusCode);
       });
       ws.on('error', () => resolve(0));
@@ -236,11 +243,14 @@ async function probe() {
     const resumed = await client.rpc('thread/resume', { threadId });
     check(resumed.thread.id === threadId, 'thread changed');
   };
-  await resume(b);
   const input = (text) => [{ type: 'text', text, text_elements: [] }];
   phase = 'start';
   const { turn } = await a.rpc('turn/start', { threadId, input: input('Synthetic initial') });
   await bounded(waiting.promise, 'local response');
+  // An empty new thread has no persisted rollout to resume. Hold the model
+  // response open so client B can join a real, materialized running turn.
+  phase = 'join running turn';
+  await resume(b);
   phase = 'concurrent control';
   const [steer, read] = await Promise.all([
     b.rpc('turn/steer', { threadId, expectedTurnId: turn.id, input: input('Synthetic steer') }),
@@ -299,4 +309,8 @@ try {
   for (const client of clients) client.close();
   provider.closeAllConnections();
   provider.close();
+  setTimeout(
+    () => report('pending resources ' + process.getActiveResourcesInfo().join(',')),
+    2500
+  ).unref();
 }
