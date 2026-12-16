@@ -6,6 +6,7 @@ const { EditorHostClient } = require('./editor-host-client.cjs'),
   { NativeQueueHost } = require('./native-queue-host.cjs');
 
 exports.activate = async function (context) {
+  if (vscode.workspace?.isTrusted !== true) return;
   const { LiveDraftWebviews } = require('./live-draft-webview.cjs'),
     { captureNativeDraftStartup } = require('./native-draft-bootstrap.cjs');
   const { NativeViewDiscovery } = require('./native-view-discovery.cjs');

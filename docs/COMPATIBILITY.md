@@ -2,6 +2,10 @@
 
 Codex Phone Control supports Windows 10/11 with standard Microsoft VS Code and the official Codex extension. The phone interface runs in a browser; it is separate from the ChatGPT mobile app.
 
+## Restricted Mode
+
+Both VS Code companions require a trusted workspace. In [Restricted Mode](https://code.visualstudio.com/api/extension-guides/workspace-trust), they skip native connection setup, queue controls and composer integration. An existing background service may still show saved history. Workspace Trust does not revoke paired phones or change other editor windows. Only trust a folder after reviewing its contents and origin.
+
 ## 1.0 compatibility contract
 
 The 1.0 candidate covers documented setup, configuration, phone controls, protected Bridge storage and upgrades within this scope:

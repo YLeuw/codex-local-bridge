@@ -1,6 +1,7 @@
 const vscode=require('vscode'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 
 exports.activate=async function(context){
+  if(vscode.workspace?.isTrusted!==true)return;
   const resolve=()=>require('./installation-paths.cjs').installationPaths(context.extensionPath);
   let location=resolve();
   const output=vscode.window.createOutputChannel('Codex Phone Control');context.subscriptions.push(output);

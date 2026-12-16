@@ -20,7 +20,7 @@ test('editor setup matches the installed version and never reloads or takes over
   const job={status:'armed',workspace:dir,path:rollout,threadId:'thread1'};fs.writeFileSync(path.join(runtime,'owner-handoff.json'),JSON.stringify(job));
   let configured,extensionLocation=extension,onExtensionChange;const commands=[],subscriptions=[],watchers=new Map();
   const fakeFs=Object.assign({},fs,{watch:(file,handler)=>{watchers.set(file,handler);return {close(){}};}});
-  const vscode={ConfigurationTarget:{Global:1},Uri:{from:v=>v},workspace:{workspaceFolders:[{uri:{fsPath:dir}}],getConfiguration:()=>({get:()=>configured,inspect:()=>({globalValue:configured}),update:async(_key,value)=>{configured=value;}})},
+  const vscode={ConfigurationTarget:{Global:1},Uri:{from:v=>v},workspace:{isTrusted:true,workspaceFolders:[{uri:{fsPath:dir}}],getConfiguration:()=>({get:()=>configured,inspect:()=>({globalValue:configured}),update:async(_key,value)=>{configured=value;}})},
     extensions:{getExtension:()=>({extensionPath:extensionLocation,packageJSON:{version:'future-version',contributes:{configuration:{properties:{'chatgpt.cliExecutable':{}}}}}}),onDidChange:callback=>{onExtensionChange=callback;return {dispose(){}};}},
     commands:{executeCommand:async name=>commands.push(name)},window:{createOutputChannel:()=>({appendLine(){},dispose(){}}),tabGroups:{all:[]},registerUriHandler:()=>({dispose(){}})}};
   const require=createRequire(new URL('../editor-owner/extension.cjs',import.meta.url)),module={exports:{}};
