@@ -68,11 +68,12 @@ async function fixture(t) {
   t.after(() => { service.dispose(); rpc.dispose(); for (const ws of sockets) ws.terminate(); hub.close(); server.close(); });
   return {
     rpc, service, fallback,
-    async connect(ownerId, threads) {
+    async connect(ownerId, threads, reconnecting = false) {
       const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/api/owner`, { headers: { Authorization: 'Bearer synthetic-only' } });
       sockets.push(ws); await once(ws, 'open');
-      const changed = once(hub, 'routeChanged');
-      ws.send(JSON.stringify({ type: 'hello', ownerId, threads })); await changed;
+      const received = once(ws, 'pong');
+      ws.send(JSON.stringify({ type: 'hello', ownerId, threads, reconnecting }));
+      ws.ping(); await received;
       return ws;
     },
     async claim(ws, threadId) {
@@ -88,6 +89,26 @@ async function fixture(t) {
     }
   };
 }
+
+test('a reconnecting mirror restores its free chats without stealing an active editor route', { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  const old = await f.connect('old', ['target', 'free']);
+  const current = await f.connect('current', ['target']);
+  const lifetime = f.rpc.epochFor('target');
+  await f.disconnect(old);
+  const returning = await f.connect('old', ['target', 'free'], true);
+  assert.equal(f.rpc.epochFor('target'), lifetime);
+  for (const [threadId, expected] of [['target', current], ['free', returning]]) {
+    const observed = once(expected, 'message');
+    const result = f.rpc.request('fixture/read', { threadId }, 2500);
+    const frame = JSON.parse((await observed)[0].toString());
+    assert.equal(frame.params.threadId, threadId);
+    expected.send(JSON.stringify({ type: 'reply', id: frame.id, result: 'confirmed' }));
+    assert.equal(await result, 'confirmed');
+  }
+  await f.claim(returning, 'target');
+  assert.notEqual(f.rpc.epochFor('target'), lifetime);
+});
 
 test('A-B-A route replacement creates a new per-thread lifetime without changing unrelated routes', { timeout: 3000 }, async t => {
   const f = await fixture(t), a = await f.connect('synthetic-A', ['target', 'unrelated']);

@@ -47,7 +47,13 @@ export class OwnerHub extends EventEmitter {
         this.owners.get(frame.ownerId)?.ws.terminate();
         owner={id:frame.ownerId,ws,threads:new Set(),pending:new Map(),questions:new PendingNativeRequests(),epoch:crypto.randomUUID(),version:String(frame.version || '')};
         this.owners.set(owner.id,owner);
-        for(const id of frame.threads)this.claim(owner,id);
+        // A reconnect lists every chat seen by this process. It cannot
+        // supersede a different live editor's more recent attachment.
+        for(const id of frame.threads){
+          const current=this.routes.get(id);
+          if(frame.reconnecting===true && current && current.id!==owner.id)continue;
+          this.claim(owner,id);
+        }
         for(const message of frame.requests||[])this.native(owner,message,true);
         if(frame.requestsComplete!==undefined)this.emit('requestsSnapshot',{ownerId:owner.id,threadIds:[...owner.threads],requestIds:owner.questions.snapshot().map(message=>message.id),complete:frame.requestsComplete&&owner.questions.complete});
         return;
