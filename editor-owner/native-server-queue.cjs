@@ -1,3 +1,4 @@
+const {supportsQueueTarget}=require('./native-admission.cjs');
 const pausedReason='Interrupted before the steer was accepted.';
 const validId=value=>typeof value==='string'&&/^[a-zA-Z0-9_-]{1,120}$/.test(value)&&!['__proto__','constructor','prototype'].includes(value);
 const failure=(message,code='native_queue_unsupported')=>Object.assign(new Error(message),{code});
@@ -7,7 +8,7 @@ const failure=(message,code='native_queue_unsupported')=>Object.assign(new Error
 // Admission and attachment are supplied by the validated native host binding.
 class NativeServerQueue {
   constructor({manager,assertAdmission,changed=()=>{}}){
-    if(typeof assertAdmission!=='function'||!['sendRequest','addNotificationCallback','hasLocalHistorySubscription','getConversationCwd','isConversationStreaming'].every(name=>typeof manager?.[name]==='function'))throw failure('The native server queue interface is unavailable.');
+    if(typeof assertAdmission!=='function'||!['sendRequest','addNotificationCallback','hasLocalHistorySubscription','getConversation','getConversationCwd','isConversationStreaming'].every(name=>typeof manager?.[name]==='function'))throw failure('The native server queue interface is unavailable.');
     Object.assign(this,{manager,assertAdmission,changed});this.threads=new Set();this.states=new Map();this.pending=new Map();this.dirty=new Set();this.listeners=new Set();this.paused=new Set();this.closed=false;
     this.disposers=[];this.turnVersions=new Map();this.turnStateRead=new Set();
     try{
@@ -24,11 +25,15 @@ class NativeServerQueue {
       }
     }catch(error){this.dispose();throw error;}
   }
-  enabled(id){return !this.closed&&this.threads.has(id)&&this.manager.hasLocalHistorySubscription(id);}
+  eligible(id){
+    return !this.closed && this.manager.hasLocalHistorySubscription(id) &&
+      supportsQueueTarget(this.manager.getConversation(id),id);
+  }
+  enabled(id){return this.threads.has(id)&&this.eligible(id);}
   isEnabled(id){return this.enabled(id)&&this.states.get(id)?.unsupported!==true;}
   check(id){if(!validId(id)||!this.enabled(id))throw failure('The original native editor no longer owns this chat.','native_queue_unavailable');}
   async observe(id){
-    if(!validId(id)||this.closed||!this.manager.hasLocalHistorySubscription(id))throw failure('The original native editor must own this chat.','native_queue_unavailable');
+    if(!validId(id)||!this.eligible(id))throw failure('The original native editor must own this chat.','native_queue_unavailable');
     if(this.threads.size>=1000&&!this.threads.has(id))throw failure('Too many observed native queues.');
     this.threads.add(id);await this.load(id);return this.isEnabled(id);
   }

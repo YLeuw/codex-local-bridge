@@ -14,6 +14,17 @@ function fixture(t){
  return {host,native,row,request,get prepared(){return prepared;},get dispatches(){return dispatches;},get commits(){return commits;},get requests(){return requests;},set owned(value){owned=value;},set status(value){status=value;},set turnId(value){turnId=value;},set afterRead(value){afterRead=value;},set prepareResult(value){prepareResult=value;}};
 }
 
+test('unsupported editor targets never load history or start a queued message',async t=>{
+ for(const metadata of [{archived:true},{ephemeral:true},{source:{subAgent:{thread_spawn:{}}}},{id:'different'},{resumeState:'unloaded'}]){
+  const f=fixture(t);
+  f.native.manager.getConversation=()=>metadata;
+  await assert.rejects(f.host.dispatch(f.request()),error=>error.code==='native_queue_unavailable');
+  assert.equal(f.requests,0);
+  assert.equal(f.dispatches,0);
+  assert.equal(f.commits,0);
+ }
+});
+
 test('native explicit dispatch retains the original context and permission selection through native preparation',async t=>{
  const f=fixture(t),result=await f.host.dispatch(f.request());assert.equal(result.kind,'start');assert.equal(result.turnId,'confirmed_turn');assert.equal(f.dispatches,1);assert.equal(f.commits,1);assert.equal(f.prepared.message,f.row);assert.equal(f.prepared.message.submissionOptions.permissionSelection.opaque,'native-permissions');assert.equal(f.prepared.message.context.fileAttachments[0].opaque,'native-context');assert.equal(f.prepared.message.context.imageAttachments[0].src,'fixture-photo');assert.equal(f.prepared.kind,'start');
 });

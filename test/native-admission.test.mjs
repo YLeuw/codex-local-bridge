@@ -20,6 +20,12 @@ test('a missing or reordered image cannot become a native queued message',()=>{
 
 const conversation=()=>({resumeState:'resumed',latestThreadSettings:{serviceTier:null,approvalPolicy:'on-request',approvalsReviewer:'user',sandboxPolicy:{type:'workspaceWrite'}},latestCollaborationMode:{mode:'plan',settings:{model:'fixture',reasoning_effort:'high',developer_instructions:null}}});
 
+test('phone admission rejects archived conversations and native subagents before preparing input',()=>{
+ for(const metadata of [{archived:true},{ephemeral:true},{source:{subAgent:{thread_spawn:{}}}}]){
+  assert.throws(()=>nativeDefaults({...conversation(),...metadata},os.tmpdir()),error=>error.code==='native_queue_unsupported');
+ }
+});
+
 test('new phone input uses native server permissions and captures the current native Plan choice',()=>{
  const state=conversation(),defaults=nativeDefaults(state,os.tmpdir());
  assert.deepEqual(defaults.options.permissionSelection,{kind:'server-default'});assert.equal(defaults.options.usePermissionSelection,true);assert.equal(defaults.options.shouldSendPermissionOverrides,undefined);assert.equal(defaults.options.agentMode,undefined);assert.deepEqual(defaults.options.collaborationMode,state.latestCollaborationMode);
