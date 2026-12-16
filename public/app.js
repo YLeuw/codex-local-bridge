@@ -385,8 +385,11 @@ function applyDetail(data, earlier = false) {
   if (!data.controlled && !data.observed && state.detail?.observed) data.observed = state.detail.observed;
   const entries = data.items.map(itemObject).reverse();
   const firstView = !state.detail && !earlier;
-  if (!earlier && !data.partialItems && state.detail && entries.length &&
-      (data.historyView !== state.detail.historyView || !entries.some(item => items.has(item.id)))) {
+  const replaced = !earlier && !data.partialItems && data.savedGeneration &&
+    state.detail?.savedGeneration && data.savedGeneration !== state.detail.savedGeneration;
+  if (replaced) olderBacklog = [];
+  if (replaced || (!earlier && !data.partialItems && state.detail && entries.length &&
+      (data.historyView !== state.detail.historyView || !entries.some(item => items.has(item.id))))) {
     items.clear(); live.revisions.clear(); historyPaged = false;
   }
   if (earlier) {
@@ -441,6 +444,8 @@ async function refreshDetail() {
 async function loadHistory() {
   if (loadingHistory || (!state.historyCursor&&!olderBacklog.length)) return;
   const generation=viewGeneration,thread=state.threadId,button=$('older');
+  const savedGeneration=state.detail?.savedGeneration;
+  const currentHistory=()=>generation===viewGeneration && savedGeneration===state.detail?.savedGeneration;
   loadingHistory=true;historyPaged=true;button.disabled=true;button.textContent='Loading earlier messages…';
   const seen=new Set(),collected=[];let boundary=false,view=state.detail?.historyView,revision=live.revision;
   try {
@@ -448,7 +453,7 @@ async function loadHistory() {
       if(!olderBacklog.length){
         const cursor=state.historyCursor;if(seen.has(cursor))throw Error('History did not advance. Try loading it again.');seen.add(cursor);
         const page=await api('/api/threads/'+thread+'/history?cursor='+encodeURIComponent(cursor));
-        if(generation!==viewGeneration)return;
+        if(!currentHistory() || (page.savedGeneration && page.savedGeneration!==savedGeneration))return;
         olderBacklog=page.items||[];state.historyCursor=page.nextCursor;view=page.historyView;revision=Math.max(revision,page.revision||0);
       }
       const part=promptSegment(olderBacklog);
@@ -458,6 +463,7 @@ async function loadHistory() {
     if(generation===viewGeneration){
       // Apply once, including partial progress on a failed read. A concurrent
       // snapshot cannot replace this click's cursor or scroll destination.
+      if(!currentHistory())collected.length=0;
       if(collected.length)applyDetail({items:collected,nextCursor:state.historyCursor,revision,historyView:view},true);
       loadingHistory=false;button.disabled=false;button.textContent='Load earlier messages';button.hidden=!state.historyCursor&&!olderBacklog.length;
       const first=collected.slice().reverse().find(entry=>renderedItems.has((entry.item||entry).id));

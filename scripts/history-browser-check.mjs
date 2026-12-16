@@ -72,4 +72,16 @@ try{
   console.log('PASS iPhone 13 Pro history uses one encrypted socket, zero HTTP checks and no page reopening.');
   console.log('PASS Confirmed native message identities remove old projected duplicates from an already-open conversation.');
   console.log('PASS A restarted stream restores a completed shell card between its message anchors, replaces the prior native card once, and expands saved output over the same encrypted socket.');
+  const replacement = async (savedGeneration,items) => send({event:{
+    method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,
+    params:{threadId:'fixture',detail:{...detail(),controlled:false,historyView:'saved',savedGeneration,items,nextCursor:null}}
+  }});
+  const saved = (id,text) => ({item:{id,type:'agentMessage',text}});
+  await replacement('one',[saved('saved-row-1','Retired row'),saved('saved-row-0','Original')]);
+  await page.getByText('Retired row',{exact:true}).waitFor({timeout:3000});
+  await replacement('two',[saved('saved-row-0','New generation')]);
+  await page.getByText('New generation',{exact:true}).waitFor({timeout:3000});
+  assert.equal(await page.getByText('Retired row',{exact:true}).count(),0);
+  assert.deepEqual(errors,[]);
+  console.log('PASS A replaced transcript drops retired rows even when the new file reuses saved row IDs.');
 }finally{await browser.close();}

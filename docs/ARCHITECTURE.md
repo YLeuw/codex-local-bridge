@@ -92,6 +92,10 @@ The internal HTTP and WebSocket interfaces support this application and are not 
 
 ## State and recovery
 
+Saved transcript readers validate the opened file against the original directory entry and refuse redirected paths. They restart projection on replacement, shrinkage, same-size timestamp changes or a changed append boundary. A digest covers up to 512 bytes before the previous offset. This detects common truncate-and-regrow changes without periodically rescanning history. It cannot detect every in-place edit to an earlier byte.
+
+The saved timeline has an opaque generation because a new file can reuse row numbers and version counters. The browser discards old rows and outstanding older-page results on a generation change. The activity reader waits for a complete UTF-8 line before publishing a status. Native ownership and delivery still use the editor connection.
+
 Cancelled-upload retention belongs to [`src/upload-lifecycle.mjs`](../src/upload-lifecycle.mjs). Server-verified cancellation starts a grace deadline; encrypted immutable per-image guards arbitrate reference publication against cleanup across processes. Existing native exposures remain pinned. [`test/upload-lifecycle.test.mjs`](../test/upload-lifecycle.test.mjs) covers ownership, delayed cleanup, cross-process preparation, restart and backup/restore. Cleanup runs behind the same mutation-drain boundary as other state maintenance.
 
 `runtime/` belongs to the local installation and is never source material. It contains credentials/configuration, delivery receipts, schedules, uploads, process records, cached static builds, and diagnostics. Native Codex and VS Code also retain their own storage outside this directory. See the [data inventory](OPERATIONS.md#local-data-and-retention).

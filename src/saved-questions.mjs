@@ -1,4 +1,4 @@
-import fs from 'node:fs/promises';
+import {openRollout} from './rollout-file.mjs';
 import { SavedTimeline } from './saved-timeline.mjs';
 import crypto from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
@@ -58,14 +58,22 @@ export class SavedQuestions extends EventEmitter {
     return this.pending(file);
   }
   async scan(file) {
-    const handle = await fs.open(file.path, 'r');
+    const {handle,stat,reset,checkpoint} = await openRollout(file.path,file.checkpoint);
     try {
-      const stat = await handle.stat(); if (!stat.isFile()) return;
-      if (stat.size < file.offset) Object.assign(file, { timeline:file.timeline ? new SavedTimeline(file.threadId,this.redact) : null, offset:0,lineStart:0,partial:'',skipping:false,decoder:new StringDecoder('utf8'),calls:new Map(),messageIds:new ProjectedMessageIds() });
+      if (reset) {
+        file.latestUser = undefined;
+        if (file.checkpoint || file.offset) {
+          Object.assign(file, {
+            timeline: file.timeline ? new SavedTimeline(file.threadId,this.redact) : null,
+            offset: 0, lineStart: 0, partial: '', skipping: false,
+            decoder: new StringDecoder('utf8'), calls: new Map(), messageIds: new ProjectedMessageIds()
+          });
+        }
+      }
       const end = stat.size, buffer = Buffer.alloc(64 * 1024);
       while (file.offset < end) {
         const {bytesRead} = await handle.read(buffer,0,Math.min(buffer.length,end-file.offset),file.offset);
-        if (!bytesRead) break;
+        if (!bytesRead) throw Error('Saved transcript changed during read.');
         let start = 0;
         while (start < bytesRead) {
           const newline = buffer.subarray(0,bytesRead).indexOf(10,start);
@@ -88,6 +96,11 @@ export class SavedQuestions extends EventEmitter {
         }
         file.offset += bytesRead;
       }
+      file.checkpoint=checkpoint;
+      if (file.timeline) file.timeline.checkpoint=checkpoint;
+    } catch (error) {
+      file.checkpoint=null;
+      throw error;
     } finally { await handle.close(); }
   }
   consume(file, line, range) {

@@ -25,6 +25,7 @@ export class ChildTranscripts {
         controlled: false,
         historyView: 'saved',
         savedVersion: file?.timeline?.version,
+        savedGeneration: file?.timeline?.generation,
         childState: thread?.path ? 'watching' : 'native'
       };
     } catch {
@@ -50,10 +51,7 @@ export class ChildTranscripts {
       await service.savedQuestions.read(thread, { timeline: true });
       const timeline = service.savedQuestions.files.get(thread.id)?.timeline;
       if (!timeline) throw Error('Child output unavailable');
-      const history =
-        Number.isSafeInteger(previous.savedVersion) && previous.savedVersion <= timeline.version
-          ? timeline.updates(previous.savedVersion)
-          : timeline.page();
+      const history = timeline.since(previous);
       return {
         ...previous,
         ...history,
