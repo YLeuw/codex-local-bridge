@@ -13,6 +13,7 @@ export class QueueLifecycle extends EventEmitter {
     this.getEditorQueue = ports.getEditorQueue;
     this.getEditorHosts = ports.getEditorHosts;
     this.activeTurn = ports.activeTurn;
+    this.verifyTarget = ports.verifyTarget;
     this.attach = ports.attach;
     this.isDisposed = ports.isDisposed;
     /** @type {Set<string>} */
@@ -175,6 +176,7 @@ export class QueueLifecycle extends EventEmitter {
     if (!this.rpc.beginDelivery)
       throw Error('Cannot verify the queued account on this connection.');
     const dispatch = await this.rpc.beginDelivery(id, { expectedOwner });
+    if (this.verifyTarget && current()) await this.verifyTarget(id);
     await dispatch(start);
   }
 

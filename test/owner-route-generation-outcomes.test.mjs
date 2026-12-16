@@ -264,6 +264,7 @@ for (const mode of ['start', 'steer', 'queue']) {
     let userId = 'original';
     const writes = [];
     f.fallback.request = async (method, params) => {
+      if (method === 'thread/read') return {thread:{id:params.threadId,status:{type:'idle'}}};
       if (method === 'account/read') {
         assert.deepEqual(params, {refreshToken:false});
         return {requiresOpenaiAuth:true,account:{type:'chatgpt'}, userId, workspaceRouting:{chatgptAccountId:'shared'}};
@@ -438,6 +439,7 @@ test('scheduled delivery refuses a different account after restart before attach
   const actions=[];
   f.fallback.request=async method=>{
     if(method==='account/read') return {requiresOpenaiAuth:true,account:{type:'chatgpt'},userId,workspaceRouting:{chatgptAccountId:'workspace'}};
+    if(method==='thread/read') return {thread:{id:'target',status:{type:'idle'}}};
     actions.push(method);
     return {queuedSubmission:{id:'queued'}};
   };

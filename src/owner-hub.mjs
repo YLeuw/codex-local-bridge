@@ -210,6 +210,15 @@ export class RoutedRpc extends EventEmitter {
       return verify(()=>dispatch(binding?.beforeWrite));
     };
   }
+  async queueTarget(id){
+    const epoch=this.epochFor(id);
+    const {thread}=await this.request('thread/read',{threadId:id,includeTurns:false});
+    if(this.epochFor(id)!==epoch || this.hub.disputed?.has(id))
+      throw new HttpError(409,'The chat connection changed. Refresh before sending again.','owner_changed');
+    if(!thread || thread.id!==id)
+      throw new HttpError(409,'Could not verify the queued chat.','queue_target_unavailable');
+    return thread;
+  }
   beginDelivery(id,options){
     const owner=this.hub.routes.get(id), source=owner || this.fallback, epoch=this.epochFor(id);
     const read=()=>owner

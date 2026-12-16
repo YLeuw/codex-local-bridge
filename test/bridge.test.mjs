@@ -163,6 +163,7 @@ test('Queue fallback waits an idle minute before starting its existing native su
   const rpc=new FakeRpc();
   rpc.request=async(method,params)=>{
     rpc.calls.push({method,params});
+    if(method==='thread/read')return {thread:{id:params.threadId,status:{type:'idle'}}};
     if(method==='thread/queue/add')return {queuedSubmission:{id:'queued1'}};
     if(method==='thread/queue/list')return {data:[{id:'queued1'}]};
     if(method==='thread/turns/list')return {data:[]};

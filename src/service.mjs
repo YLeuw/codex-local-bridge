@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { HttpError, recordQueueOwner, queueRowHash } from './journal.mjs';
 import { SavedQuestions } from './saved-questions.mjs';
+import { supportsQueueTarget } from '../editor-owner/native-admission.cjs';
 import { QueueLifecycle } from './queue-lifecycle.mjs';
 import { RequestLifecycle } from './request-lifecycle.mjs';
 import { checkId, checkText } from './validation.mjs';
@@ -125,8 +126,12 @@ export class BridgeService extends EventEmitter {
       getEditorQueue: () => this.editorQueue,
       getEditorHosts: () => this.editorHosts,
       queueIdleMs,
-      activeTurn: (id) => this.activeTurn(id),
-      attach: (id) => this.attach(id),
+      activeTurn: (id) => this.activeTurn(id, () => {}, true),
+      verifyTarget: (id) => this.requireQueueTarget(id),
+      attach: async (id) => {
+        await this.requireQueueTarget(id);
+        return this.attach(id);
+      },
       isDisposed: () => this.disposed
     });
     this.queues.on('event', (event) => this.emit('event', event));
@@ -460,10 +465,26 @@ export class BridgeService extends EventEmitter {
     }
   }
 
-  async activeTurn(id, assertCurrent = () => {}) {
+  async requireQueueTarget(id) {
+    if (!this.rpc.queueTarget) return;
+    const thread = await this.rpc.queueTarget(id);
+    this.assertQueueTarget(id, thread);
+  }
+
+  assertQueueTarget(id, thread) {
+    if (!supportsQueueTarget(thread, id))
+      throw new HttpError(
+        409,
+        'This chat cannot accept queued work. Its messages were kept.',
+        'queue_target_unavailable'
+      );
+  }
+
+  async activeTurn(id, assertCurrent = () => {}, forQueue = false) {
     assertCurrent();
     const { thread } = await this.rpc.request('thread/read', { threadId: id, includeTurns: false });
     assertCurrent();
+    if (forQueue) this.assertQueueTarget(id, thread);
     if (['idle', 'notLoaded'].includes(thread?.status?.type)) {
       this.active.delete(id);
       return null;
@@ -567,7 +588,8 @@ export class BridgeService extends EventEmitter {
       // subscribe only inside an existing editor owner or a loaded fallback.
       const alreadyOwned =
         this.rpc.hub?.routes.has(id) || ['idle', 'active'].includes(thread.status?.type);
-      if (connect && alreadyOwned && !this.rpc.hub?.disputed?.has(id)) {
+      if (!supportsQueueTarget(thread, id)) controlled = false;
+      else if (connect && alreadyOwned && !this.rpc.hub?.disputed?.has(id)) {
         await this.attach(id);
         controlled = true;
       }
@@ -584,7 +606,7 @@ export class BridgeService extends EventEmitter {
         itemsView: 'notLoaded'
       }),
       this.rpc.request('thread/goal/get', { threadId: id }),
-      this.queue(id).catch(() => ({
+      this.queue(id, undefined, thread).catch(() => ({
         data: [],
         nextCursor: null,
         error: 'The queue could not be refreshed. Reconnecting…'
@@ -903,8 +925,10 @@ export class BridgeService extends EventEmitter {
     return this.requests.views(threadId);
   }
 
-  async queue(id, cursor) {
+  async queue(id, cursor, thread) {
     checkId(id);
+    if (!thread && this.rpc.queueTarget && !this.rpc.hub?.disputed?.has(id))
+      thread = await this.rpc.queueTarget(id);
     const result = await this.rpc.request('thread/queue/list', {
       threadId: id,
       limit: 50,
@@ -936,7 +960,8 @@ export class BridgeService extends EventEmitter {
       this.config.nativeQueuedDispatch === true &&
       nativeControls &&
       this.editorHosts.status(scope.file).nativeDispatchVersion === 1;
-    const disputed = this.rpc.hub?.disputed?.has(id);
+    const disputed =
+      this.rpc.hub?.disputed?.has(id) || (thread && !supportsQueueTarget(thread, id));
     const controlledRows = queueControls(rows, {
       nativeControls,
       nativeDispatch,
@@ -1246,6 +1271,7 @@ export class BridgeService extends EventEmitter {
         );
     } while (cursor);
     // Re-check the native failure immediately before the single durable add.
+    await this.requireQueueTarget(id);
     const current = (await this.editorQueue.failed(id)).find((q) => q.id === row.id);
     if (!current || JSON.stringify(current) !== JSON.stringify(row))
       throw new HttpError(409, 'The native queue changed before fallback delivery.');
@@ -1255,6 +1281,7 @@ export class BridgeService extends EventEmitter {
       if (error.code !== 'other_owner') throw error;
     }
     // Reads can race a mode change; validate again immediately before submission.
+    await this.requireQueueTarget(id);
     this.preflightNativeFallback(id, row);
     if (
       row.submissionOptions?.collaborationMode?.mode === 'plan' &&
@@ -1307,6 +1334,7 @@ export class BridgeService extends EventEmitter {
       : (operation) => operation();
     const input = await messageInput(text, attachments);
     if (mode === 'queue') {
+      await this.requireQueueTarget(id);
       if (
         this.config.nativeQueueAdmission === true &&
         typeof this.editorHosts?.admitQueue === 'function'
@@ -1346,6 +1374,9 @@ export class BridgeService extends EventEmitter {
       } catch (error) {
         if (error.code !== 'other_owner') throw error;
       }
+      // Attachment may wait for the editor. Re-read before committing the
+      // submission, then let dispatch recheck the account and connection.
+      await this.requireQueueTarget(id);
       const accepted = await dispatch(async (ownerDigest) => {
         const result = await this.rpc.request('thread/queue/add', {
           threadId: id,
@@ -1474,6 +1505,7 @@ export class BridgeService extends EventEmitter {
         'Open this chat in its original editor before changing the queue.',
         'owner_changed'
       );
+    await this.requireQueueTarget(id);
     if (body.queueRevision !== undefined) body = { ...body, nativeRevision: body.queueRevision };
     if (typeof body.queuedId === 'string' && body.queuedId.startsWith('editor-'))
       return this.changeNativeQueued(id, body, dispatch);
@@ -1498,7 +1530,10 @@ export class BridgeService extends EventEmitter {
             durable: manualReview
           })
         : (operation) => operation();
-      return (operation) => guard(() => dispatch(operation));
+      return async (operation) => {
+        await this.requireQueueTarget(id);
+        return guard(() => dispatch(operation));
+      };
     };
     if (body.action === 'reorder')
       return this.withQueue(id, async () => {
