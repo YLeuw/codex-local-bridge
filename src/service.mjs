@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { HttpError } from './journal.mjs';
+import { HttpError, recordQueueOwner, queueRowHash } from './journal.mjs';
 import { SavedQuestions } from './saved-questions.mjs';
 import { QueueLifecycle } from './queue-lifecycle.mjs';
 import { RequestLifecycle } from './request-lifecycle.mjs';
@@ -1121,12 +1121,20 @@ export class BridgeService extends EventEmitter {
     });
   }
 
+  acceptedSubmission(id, queuedId, ownerDigest) {
+    this.queues.rememberOwner(id, queuedId, ownerDigest);
+    return recordQueueOwner({ threadId: id, queuedId, status: 'queued' }, ownerDigest);
+  }
+
   async fallbackNativeLocked(id, row) {
     checkId(id);
     checkId(row.id);
     if (this.disposed)
       throw new HttpError(503, 'The Bridge connection changed. Refresh before retrying.');
     const input = this.preflightNativeFallback(id, row);
+    const dispatch = this.rpc.beginDelivery
+      ? await this.rpc.beginDelivery(id)
+      : (operation) => operation();
     const existing = await this.rpc.request('thread/queue/list', { threadId: id, limit: 100 });
     const queued = existing.data.find((q) => q.clientUserMessageId === row.id);
     if (queued) {
@@ -1166,7 +1174,7 @@ export class BridgeService extends EventEmitter {
     if (!current || JSON.stringify(current) !== JSON.stringify(row))
       throw new HttpError(409, 'The native queue changed before fallback delivery.');
     try {
-      await this.attach(id);
+      await dispatch(() => this.attach(id));
     } catch (error) {
       if (error.code !== 'other_owner') throw error;
     }
@@ -1179,19 +1187,22 @@ export class BridgeService extends EventEmitter {
       throw new HttpError(409, 'Retry this message in VS Code to preserve its Plan mode.');
     if (this.disposed)
       throw new HttpError(503, 'The Bridge connection changed. Refresh before retrying.');
-    const result = await this.rpc.request('thread/queue/add', {
-      threadId: id,
-      input,
-      clientUserMessageId: row.id,
-      ...(row.responsesapiClientMetadata
-        ? { responsesapiClientMetadata: row.responsesapiClientMetadata }
-        : {})
+    const accepted = await dispatch(async (ownerDigest) => {
+      const result = await this.rpc.request('thread/queue/add', {
+        threadId: id,
+        input,
+        clientUserMessageId: row.id,
+        ...(row.responsesapiClientMetadata
+          ? { responsesapiClientMetadata: row.responsesapiClientMetadata }
+          : {})
+      });
+      return this.acceptedSubmission(id, result.queuedSubmission.id, ownerDigest);
     });
     this.waitingQueues.add(id);
     this.acceptedQueueThreads.add(id);
     this.nativeFallbackIds.add(row.id);
     this.emit('event', { method: 'bridge/queueChanged', params: { threadId: id } });
-    return { threadId: id, queuedId: result.queuedSubmission.id, status: 'queued' };
+    return accepted;
   }
 
   async send(
@@ -1255,13 +1266,14 @@ export class BridgeService extends EventEmitter {
       } catch (error) {
         if (error.code !== 'other_owner') throw error;
       }
-      const result = await dispatch(() =>
-        this.rpc.request('thread/queue/add', {
+      const accepted = await dispatch(async (ownerDigest) => {
+        const result = await this.rpc.request('thread/queue/add', {
           threadId: id,
           input,
           clientUserMessageId: requestId
-        })
-      );
+        });
+        return this.acceptedSubmission(id, result.queuedSubmission.id, ownerDigest);
+      });
       this.acceptedQueueThreads.add(id);
       this.emit('event', { method: 'bridge/queueChanged', params: { threadId: id } });
       // Queue is accepted before attempting activation. A stopped or unloaded
@@ -1278,7 +1290,7 @@ export class BridgeService extends EventEmitter {
       // This only connects its existing native coordinator; it never resends.
       if (this.config.nativeServerQueue === true)
         this.editorHosts?.observeServerQueue?.(id).catch(() => {});
-      return { threadId: id, queuedId: result.queuedSubmission.id, status: 'queued' };
+      return accepted;
     }
     await dispatch(() => this.attach(id));
     // The engine atomically checks expectedTurnId, including a turn switch in flight.
@@ -1379,6 +1391,25 @@ export class BridgeService extends EventEmitter {
     if (body.queueRevision !== undefined) body = { ...body, nativeRevision: body.queueRevision };
     if (typeof body.queuedId === 'string' && body.queuedId.startsWith('editor-'))
       return this.changeNativeQueued(id, body, dispatch);
+    const epoch = this.rpc.epochFor?.(id) ?? this.rpc.epoch;
+    const authorize = async (ids) => {
+      const owners = this.queues.queueOwners.get(id);
+      const known = new Set(ids.map((key) => owners?.get(key)).filter(Boolean));
+      if (known.size > 1)
+        throw new HttpError(409, 'This order spans different Codex accounts.', 'account_changed');
+      if (known.size && !this.rpc.beginDelivery)
+        throw new HttpError(503, 'Cannot verify the queued account.', 'account_unavailable');
+      if (this.disposed || (this.rpc.epochFor?.(id) ?? this.rpc.epoch) !== epoch)
+        throw new HttpError(
+          409,
+          'The chat connection changed. Refresh before retrying.',
+          'owner_changed'
+        );
+      const guard = this.rpc.beginDelivery
+        ? await this.rpc.beginDelivery(id, { expectedOwner: known.values().next().value })
+        : (operation) => operation();
+      return (operation) => guard(() => dispatch(operation));
+    };
     if (body.action === 'reorder')
       return this.withQueue(id, async () => {
         if (!Number.isSafeInteger(body.position) || body.position < 1)
@@ -1412,10 +1443,11 @@ export class BridgeService extends EventEmitter {
           !body.expectedOrder.includes(body.queuedId)
         )
           throw new HttpError(409, 'The queue changed. Check its current order and try again.');
+        const submit = await authorize(order);
         const from = order.indexOf(body.queuedId);
         order.splice(from, 1);
         order.splice(body.position - 1, 0, body.queuedId);
-        await dispatch(() =>
+        await submit(() =>
           this.rpc.request('thread/queue/reorder', {
             threadId: id,
             queuedSubmissionIds: order
@@ -1429,8 +1461,16 @@ export class BridgeService extends EventEmitter {
     const queuedSubmissionId = checkId(body.queuedId),
       params = { threadId: id, queuedSubmissionId };
     return this.withQueue(id, async () => {
+      const guarded = await authorize([queuedSubmissionId]);
+      const hold = queueRowHash(id, queuedSubmissionId);
+      const submit = (operation) =>
+        guarded(() => {
+          if (body.action === 'start' || body.action === 'steer')
+            this.queues.automaticHolds.add(hold);
+          return operation();
+        });
       if (body.action === 'delete') {
-        const { deleted } = await dispatch(() => this.rpc.request('thread/queue/delete', params));
+        const { deleted } = await submit(() => this.rpc.request('thread/queue/delete', params));
         if (!deleted) throw new HttpError(409, 'This message has already left the queue.');
       } else if (body.action === 'edit') {
         checkText(body.text);
@@ -1443,7 +1483,7 @@ export class BridgeService extends EventEmitter {
         ) {
           throw new HttpError(409, 'The queued message changed. Reopen it before editing.');
         }
-        await dispatch(() =>
+        await submit(() =>
           this.rpc.request('thread/queue/update', {
             ...params,
             input: input.map((part) => (part.type === 'text' ? { ...part, text: body.text } : part))
@@ -1451,7 +1491,7 @@ export class BridgeService extends EventEmitter {
         );
       } else if (body.action === 'start') {
         await this.attach(id);
-        await dispatch(() => this.rpc.request('thread/queue/start', params));
+        await submit(() => this.rpc.request('thread/queue/start', params));
         this.waitingQueues.add(id);
         this.resumeQueue(id);
       } else if (body.action === 'steer') {
@@ -1460,7 +1500,7 @@ export class BridgeService extends EventEmitter {
         const submission = await this.findQueued(id, queuedSubmissionId);
         // Use the same client message identity that Codex records on delivery.
         // A rejected steer leaves the user's pending instruction intact.
-        await dispatch(() =>
+        await submit(() =>
           this.rpc.request('turn/steer', {
             threadId: id,
             expectedTurnId,
@@ -1471,8 +1511,10 @@ export class BridgeService extends EventEmitter {
               : {})
           })
         );
-        await dispatch(() => this.rpc.request('thread/queue/delete', params));
+        await submit(() => this.rpc.request('thread/queue/delete', params));
       } else throw new HttpError(400, 'Unknown queue action.');
+      if (['start', 'steer', 'delete'].includes(body.action))
+        this.queues.automaticHolds.delete(hold);
       this.emit('event', { method: 'bridge/queueChanged', params: { threadId: id } });
       return { status: body.action, queuedId: queuedSubmissionId };
     });

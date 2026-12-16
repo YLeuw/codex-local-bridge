@@ -1,4 +1,6 @@
 export interface QueueReceipt {
+  ownerDigest?: string;
+  queueRowHash?: string;
   id?: string;
   state: 'pending' | 'complete' | 'uncertain' | 'rejected';
   operation?: string;
@@ -63,6 +65,10 @@ export interface QueueObservationRpc {
 }
 /** The lifecycle's explicitly supplied activation port adds only atomic queue start. */
 export interface QueueRpc extends QueueObservationRpc {
+  beginDelivery?(
+    id: string,
+    options: { expectedOwner: string }
+  ): Promise<(action: () => Promise<unknown>) => Promise<unknown>>;
   request<M extends QueueMethod>(method: M, params: QueueParams[M]): Promise<QueueReplies[M]>;
 }
 export interface QueuePorts {

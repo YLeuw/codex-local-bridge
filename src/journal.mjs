@@ -10,6 +10,20 @@ import {
 import { journalMagic } from './protected-storage.mjs';
 import { queueWasNotDispatched } from './queue-dispatch.mjs';
 
+export const queueRowHash = (thread, row) =>
+  crypto
+    .createHash('sha256')
+    .update(JSON.stringify([thread, row]))
+    .digest('hex');
+
+// Receipt metadata must never become part of a client-visible result or
+// originate in the request body. Only a verified server dispatch sets it.
+const queueOwners = new WeakMap();
+export function recordQueueOwner(result, digest) {
+  if (digest) queueOwners.set(result, digest);
+  return result;
+}
+
 export class HttpError extends Error {
   constructor(status, message, code = 'request_failed') {
     super(message);
@@ -181,6 +195,15 @@ export class Journal extends EventEmitter {
           'delivery_unknown'
         );
     }
+    // Keep an opaque identity across a crash between Steer and queue cleanup.
+    const target = /^queue:([a-zA-Z0-9_-]{1,120})$/.exec(operation);
+    const hold =
+      target &&
+      ['start', 'steer'].includes(input?.action) &&
+      typeof input.queuedId === 'string' &&
+      /^[a-zA-Z0-9_-]{1,120}$/.test(input.queuedId)
+        ? { queueRowHash: queueRowHash(target[1], input.queuedId) }
+        : {};
     const requestedAt = new Date().toISOString();
     const promise = (async () => {
       await this.append({
@@ -188,6 +211,7 @@ export class Journal extends EventEmitter {
         fingerprint,
         operation,
         state: 'pending',
+        ...hold,
         at: requestedAt,
         requestedAt,
         ...(previous?.reconciliation ? { reconciliation: previous.reconciliation } : {}),
@@ -204,6 +228,7 @@ export class Journal extends EventEmitter {
           at: new Date().toISOString(),
           requestedAt,
           result,
+          ...(queueOwners.has(result) ? { ownerDigest: queueOwners.get(result) } : {}),
           ...(previous?.reconciliation ? { reconciliation: previous.reconciliation } : {}),
           ...(client ? { client } : {})
         });
@@ -216,6 +241,7 @@ export class Journal extends EventEmitter {
           fingerprint,
           operation,
           state: rejected ? 'rejected' : 'uncertain',
+          ...(!rejected ? hold : {}),
           at: new Date().toISOString(),
           requestedAt,
           error: String(e.message).slice(0, 2000),
