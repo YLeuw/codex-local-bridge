@@ -72,6 +72,13 @@ let queueEdit=null;
 const pendingQueueActions=new QueueActionAttempts(id);
 async function queueAction(action,item,detail,editedText) {
   const thread=detail.thread.id;
+  if(thread!==state.threadId || queuedMessages.suspended ||
+      (action!=='retry' && !queuedMessages.visibleIds.has(item.id))){
+    const message='Wait for the queue to refresh, then check the message again.';
+    if(action==='edit' && editedText!==undefined)$('queue-edit-error').textContent=message;
+    else notice(message,true);
+    return;
+  }
   if (action==='edit' && editedText===undefined) {
     queueEdit={item,detail}; $('queue-edit-text').value=item.controls.editText;
     $('queue-edit-error').textContent=''; $('queue-edit').showModal(); return;
@@ -381,7 +388,10 @@ function renderApprovals() {
 }
 function applyDetail(data, earlier = false) {
   live.envelope(data);
-  if (!earlier && pushedQueue && pushedQueue.streamId === data.streamId && pushedQueue.revision > (data.queueRevision ?? data.revision)) data.queue = pushedQueue.queue;
+  if (!earlier && pushedQueue && pushedQueue.streamId === data.streamId && pushedQueue.revision > (data.queueRevision ?? data.revision)) {
+    data.queue = pushedQueue.queue;
+    data.queueRevision = pushedQueue.revision;
+  }
   if (!data.controlled && !data.observed && state.detail?.observed) data.observed = state.detail.observed;
   const entries = data.items.map(itemObject).reverse();
   const firstView = !state.detail && !earlier;
@@ -406,6 +416,10 @@ function applyDetail(data, earlier = false) {
   live.orderSaved();
   if (!earlier && (data.revision || 0) >= live.turnRevision) state.detail = data;
   else if (!state.detail) state.detail = data;
+  if(state.detail===data && !earlier && !data.partialItems && data.queue){
+    if(data.queue.error)queuedMessages.suspend();
+    else if(queuedMessages.suspended)queuedMessages.resume();
+  }
   if(firstView){const draft=composerDrafts.open(state.threadId);recoverComposerMessages(state.threadId,composerDrafts.current,draft);refreshStopReceipts(state.threadId);supervisorUI.open();}
   $('older').hidden = !state.historyCursor&&!olderBacklog.length;
   renderHeader(); if (!data.partialItems || entries.length) renderMessages(earlier); if (firstView) $('messages').scrollTop = $('messages').scrollHeight; renderApprovals(); queuedMessages.render({...state.detail,items:[...items.values()]});
@@ -1013,13 +1027,14 @@ function receiveEvent(m) {
   if(m.method==='bridge/attention'){ $('attention-unavailable').textContent='Some chats could not be checked. Reconnecting…';$('attention-unavailable').hidden=Boolean(state.threadId)||!p.incomplete;homeAttention.receive(p,{home:!state.threadId});renderThreads();return;}
   if(m.method==='bridge/attentionUnavailable'){if(!state.threadId)$('attention-unavailable').hidden=false;return;}
   if (m.method === 'bridge/threadsChanged') { if(p.statusUnavailableFor)staleThreadStatuses(p.statusUnavailableFor);listChanged(); return; }
-  if(m.method==='bridge/ownerChanged'){staleThreadStatuses(p.threadId);if(p.threadId===state.threadId){streamConnected=false;renderHeader();}listChanged();return;}
+  if(m.method==='bridge/ownerChanged'){staleThreadStatuses(p.threadId);if(p.threadId===state.threadId){suspendQueue();streamConnected=false;renderHeader();}listChanged();return;}
   if (m.method === 'bridge/schedulesChanged') { refreshSchedules().catch(() => {}); return; }
   if (m.method === 'bridge/connected') {
     refreshStopReceipts(state.threadId);
     refreshStatus().then(() => Promise.all([refreshVisibleThreads(),refreshSchedules(),refreshAttention()])).catch(() => {}); return;
   }
   if (m.method === 'bridge/disconnected' || m.method === 'bridge/streamError') {
+    if(m.method==='bridge/disconnected')suspendQueue();
     staleThreadStatuses(m.method==='bridge/streamError'?p.threadId:undefined);streamConnected = false; renderHeader(); return;
   }
   if (!state.threadId || (p.threadId || p.thread?.id) !== state.threadId) return;
@@ -1029,10 +1044,13 @@ function receiveEvent(m) {
   if(m.method==='bridge/queueDeferred'){notice(p.message||'Queue recovery needs attention. Your message was kept.',true);return;}
   live.envelope(m);
   if (m.method === 'bridge/queueSnapshot') {
+    if(state.detail?.streamId===m.streamId && state.detail?.queueRevision>m.revision)return;
+    if(pushedQueue?.streamId===m.streamId && pushedQueue?.revision>m.revision)return;
     pushedQueue = {streamId:m.streamId,revision:m.revision,queue:p.queue};
     if (state.detail) {
       state.detail.queue = p.queue;
-      queuedMessages.render({...state.detail,items:[...items.values()]});
+      state.detail.queueRevision = m.revision;
+      queuedMessages.fresh({...state.detail,items:[...items.values()]});
     }
     return;
   }
@@ -1102,7 +1120,12 @@ async function boot() {
   }
   finally { booting = false; }
 }
+function suspendQueue() {
+  pushedQueue=null;
+  queuedMessages.suspend();
+}
 function connectionLost() {
+  suspendQueue();
   if (state.phoneAccessDisabled) return;
   staleThreadStatuses();streamConnected = false; $('host-label').textContent = 'Reconnecting…'; $('connection-dot').classList.remove('connected'); renderHeader();
   if ($('app').hidden) { $('login').hidden = true; $('reconnecting').hidden = false; }

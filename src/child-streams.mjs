@@ -210,6 +210,7 @@ export class ChildStreams {
       return;
     }
     if (event.method === 'bridge/ownerChanged' && id) {
+      this.parents.reset(id);
       const child = this.children.watches.get(id);
       if (child) {
         child.initial = true;

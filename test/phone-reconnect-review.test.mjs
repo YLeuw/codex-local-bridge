@@ -9,7 +9,7 @@ import { parse } from 'acorn';
 function bootFixture(responses) {
   const source = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
   const tree = parse(source, { ecmaVersion: 'latest', sourceType: 'module' });
-  const names = new Set(['httpApi', 'boot', 'connectionLost', 'scheduleReconnect', 'showLogin', 'requirePhoneAccess', 'showPhoneDisabled']);
+  const names = new Set(['httpApi', 'boot', 'connectionLost', 'suspendQueue', 'scheduleReconnect', 'showLogin', 'requirePhoneAccess', 'showPhoneDisabled']);
   const functions = tree.body.filter(
     (node) => node.type === 'FunctionDeclaration' && names.has(node.id.name)
   );
@@ -34,6 +34,8 @@ function bootFixture(responses) {
   };
   const context = vm.createContext({
     AbortController,
+    pushedQueue: { revision: 42 },
+    queuedMessages: { suspend() { this.suspended = true; } },
     URLSearchParams,
     fetch: async () => {
       const response = responses[Math.min(reads++, responses.length - 1)];
@@ -90,6 +92,8 @@ test('a structured temporary server failure during phone boot schedules recovery
     { status: 200, body: { backendReady: true } }
   ]);
   await f.context.boot();
+  assert.equal(f.context.pushedQueue, null);
+  assert.equal(f.context.queuedMessages.suspended, true);
   assert.equal(f.element('app').hidden, true);
   assert.equal(
     f.element('login').hidden,

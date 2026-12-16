@@ -178,10 +178,6 @@ function publish(event) {
     else threadStreams.invalidate(threadId,0);
     return;
   }
-  if(event.method==='bridge/ownerChanged' && threadId){
-    const watch=threadStreams.watches.get(threadId);if(watch)watch.initial=true;
-    threadStreams.invalidate(threadId,0);
-  }
   if (threadId && ['thread/queue/changed','bridge/queueChanged'].includes(event.method)) {
     threadStreams.queueChanged(threadId);
     return;

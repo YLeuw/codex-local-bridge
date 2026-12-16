@@ -12,6 +12,8 @@ try{
   const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:3,isMobile:true,hasTouch:true,serviceWorkers:'block'});
   const page=await context.newPage(),errors=[],actions=[],requests=[],loadingFrames=[];let send,sockets=0,revision=0,holdLoading=true;
   const uploads=[],sent=[],savedDrafts=[],intents=new Map();let rejectUpload=false,holdUpload=false,releaseUpload;
+  const pages=[];
+  let tail='old-tail', heldPage;
   page.on('pageerror',error=>errors.push(error.message));
   const thread={id:'fixture',name:'Native queue fixture',cwd:'fixture'},nativeRevision='a'.repeat(64);
   let rows=[{id:'editor-one',clientUserMessageId:'one',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Caption with photo'},{type:'image',url:'/api/threads/fixture/media/photo'}]},{id:'editor-two',source:'editor',nativeControls:true,nativeRevision,input:[{type:'text',text:'Second'}]},{id:'external',input:[{type:'text',text:'Bridge message'},{type:'image',url:'/api/threads/fixture/media/photo'}]}];
@@ -32,6 +34,12 @@ try{
     socket.onMessage(async raw=>{
       if(!channel.ready){socket.send(Buffer.from(await channel.handshake(raw)));return;}
       const frame=await channel.open(raw);
+      if(frame.path==='/api/threads/fixture/queue?cursor=after-head'){
+        pages.push(tail);
+        const reply={id:frame.id,result:{data:[{id:tail,input:[{type:'text',text:tail}]}],nextCursor:null}};
+        if(tail==='delayed-tail'){heldPage=()=>send(reply);return;}
+        return send(reply);
+      }
       if(holdLoading&&(frame.subscribe||frame.path==='/api/threads/fixture')){loadingFrames.push(frame);return;}
       if(frame.subscribe!==undefined){if(frame.subscribe)await push();return send({id:frame.id,result:{threadId:frame.subscribe}});}
       if(frame.path==='/api/threads/fixture/composer-attempts/ack'){
@@ -178,4 +186,44 @@ try{
   console.log('PASS Navigating away during an image upload saves its completed identity with the original caption and restores both in the same chat.');
   assert.equal(sockets,1);assert.equal(requests.filter(p=>p==='/api/uploads').length,0);assert.deepEqual(errors,[]);
   console.log('PASS Clipboard images preserve text and focus, upload binary data through the encrypted socket, reach the send payload, respect four-image limits, retain other images on failure, and save image-only drafts. Chromium also exercises actual Ctrl+V.');
+  const head={data:[{id:'unchanged-head',input:[{type:'text',text:'Unchanged head'}]}],nextCursor:'after-head'};
+  const refreshQueue=()=>send({event:{method:'bridge/queueSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',queue:head}}});
+  const row=name=>page.locator('[data-queued-id="'+name+'"]');
+  await refreshQueue();
+  await row('unchanged-head').waitFor({state:'attached',timeout:3000});
+  if(!await page.locator('#queued-panel').evaluate(node=>node.open))await page.locator('#queued-panel > summary').click();
+  await page.locator('#more-queued').click();
+  await row('old-tail').waitFor({timeout:3000});
+  tail='replacement-tail';
+  await refreshQueue();
+  await row(tail).waitFor({timeout:3000});
+  assert.equal(await row('old-tail').count(),0);
+  tail='delayed-tail';
+  await refreshQueue();
+  await row('replacement-tail').waitFor({state:'detached',timeout:3000});
+  for(let n=0;n<100&&!heldPage;n++)await page.waitForTimeout(20);
+  assert.ok(heldPage);
+  tail='current-tail';
+  await refreshQueue();
+  await heldPage();
+  await row(tail).waitFor({timeout:3000});
+  assert.equal(await row('delayed-tail').count(),0);
+  assert.deepEqual(pages,['old-tail','replacement-tail','delayed-tail','current-tail']);
+  await send({event:{method:'bridge/disconnected',streamId:'fixture',revision:++revision,params:{}}});
+  await page.waitForFunction(()=>document.querySelector('#queued-panel').inert,null,{timeout:3000});
+  tail='reconnected-tail';
+  const snapshot=()=>send({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',detail:{...detail(),queue:head}}}});
+  await snapshot();
+  await row(tail).waitFor({timeout:3000});
+  assert.equal(await page.locator('#queued-panel').evaluate(node=>node.inert),false);
+  assert.equal(await row('current-tail').count(),0);
+  await snapshot();
+  head.nextCursor=null;
+  await refreshQueue();
+  await row(tail).waitFor({state:'detached',timeout:3000});
+  assert.equal(pages.length,5,'Unrelated snapshots must not refetch the open pages');
+  assert.equal(await page.locator('#more-queued').isVisible(),false);
+  assert.equal(sockets,1);
+  assert.deepEqual(errors,[]);
+  console.log('PASS An unchanged queue head refreshes loaded pages, and a delayed obsolete page cannot restore removed rows.');
 }finally{await browser.close();}

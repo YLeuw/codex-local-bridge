@@ -146,3 +146,39 @@ test('a queue push overtakes an in-flight history read and survives its older sn
   assert.equal(reads,1);
   assert.deepEqual(events.at(-1).params.detail.queue,queue);
 });
+
+test('changing owners discards pending queue and history reads for that chat',async t=>{
+  let revision=0,releaseHistory,releaseQueue;
+  const events=[];
+  const streams=new ThreadStreams({interval:1,revision:()=>++revision,
+    readQueue:()=>new Promise(resolve=>{releaseQueue=()=>resolve({data:[{id:'former'}]});}),
+    read:async id=>{
+      const owner=releaseHistory?'current':'former';
+      if(!releaseHistory)await new Promise(resolve=>{releaseHistory=resolve;});
+      return {thread:{id},controlled:true,items:[],queue:{data:[{id:owner}]}};
+    }});
+  t.after(()=>streams.stop());
+  streams.subscribe('t',event=>events.push(event));
+  streams.queueChanged('t');
+  streams.reset('t');
+  releaseQueue();
+  releaseHistory();
+  await until(()=>events.some(e=>e.params.detail?.queue.data[0].id==='current'));
+  assert.deepEqual(events.map(e=>(e.params.detail||e.params).queue.data[0].id),['current']);
+});
+
+test('a returning viewer cannot act on a cached queue before reconciliation',async t=>{
+  let revision=0;
+  const first=[],second=[];
+  const streams=new ThreadStreams({revision:()=>++revision,
+    readQueue:async()=>({data:[{id:'fresh'}]}),
+    read:async id=>({thread:{id},controlled:true,items:[],queue:{data:[{id:'cached'}]}})});
+  t.after(()=>streams.stop());
+  streams.subscribe('t',event=>first.push(event));
+  await until(()=>first.length);
+  streams.subscribe('t',event=>second.push(event));
+  assert.deepEqual(second[0].params.detail.queue.data,[]);
+  assert.ok(second[0].params.detail.queue.error);
+  assert.equal(first[0].params.detail.queue.data[0].id,'cached');
+  await until(()=>second.some(e=>e.params.queue?.data[0]?.id==='fresh'));
+});
