@@ -50,6 +50,28 @@ observation.attach('fixture');
 const inventedReceipt: QueueReceipt = { state: 'sent' };
 void inventedReceipt;
 
+// @ts-expect-error A passive client cannot be wired into a port that starts work.
+const activation: QueuePorts['rpc'] = observation;
+// @ts-expect-error A receipt without a state cannot prove a delivery outcome.
+const missingState: QueueReceipt = { id: 'synthetic' };
+// @ts-expect-error A status flag is not an owner lifetime.
+const wrongEpoch: QueueObservationRpc['epochFor'] = () => true;
+void activation;
+void missingState;
+void wrongEpoch;
+
+type Outcomes = Record<QueueReceipt['state'], string>;
+const labels: Outcomes = {
+  pending: 'waiting',
+  complete: 'confirmed',
+  uncertain: 'check original',
+  rejected: 'refused'
+};
+// @ts-expect-error A consumer that loses the uncertain outcome is incomplete.
+const optimistic: Outcomes = { pending: 'waiting', complete: 'sent', rejected: 'refused' };
+void labels;
+void optimistic;
+
 import type { RequestSnapshot } from '../../src/lifecycle-contracts.js';
 // @ts-expect-error An inventory without its native-engine owner cannot reconcile requests.
 const unscopedInventory: RequestSnapshot = { threadIds: ['fixture'], requestIds: [], complete: true };
