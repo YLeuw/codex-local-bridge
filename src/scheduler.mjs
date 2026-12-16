@@ -8,6 +8,9 @@ import { checkId, checkText } from './service.mjs';
 export const DEFAULT_TIME_ZONE = 'Europe/Amsterdam';
 const STEER_GRACE_MS = 60000;
 const copy = value => structuredClone(value);
+// Temporal omits zero fractional seconds. Lexical order would put .001Z before Z.
+const byDeadline = (a, b) =>
+  Date.parse(a.dueAt) - Date.parse(b.dueAt) || Date.parse(a.createdAt) - Date.parse(b.createdAt);
 function listedJob(job) {
   const { ownerDigest, ...visible } = job;
   return copy(visible);
@@ -85,7 +88,7 @@ export class MessageScheduler extends EventEmitter {
       .sort((a,b) => {
         const ap = a.status === 'scheduled' || a.status === 'dispatching';
         const bp = b.status === 'scheduled' || b.status === 'dispatching';
-        return ap !== bp ? (ap ? -1 : 1) : ap ? a.dueAt.localeCompare(b.dueAt) : b.createdAt.localeCompare(a.createdAt);
+        return ap !== bp ? (ap ? -1 : 1) : ap ? byDeadline(a,b) : b.createdAt.localeCompare(a.createdAt);
       }).map(j => {
         const needsAccountReview = this.needsReview(j);
         const due = !needsAccountReview && j.status === 'scheduled' && Date.parse(j.dueAt) <= this.now();
@@ -169,7 +172,7 @@ export class MessageScheduler extends EventEmitter {
     try {
       this.storage?.assertUnchanged();
       const due = [...this.jobs.values()].filter(j => j.status === 'scheduled' && !this.needsReview(j) && Date.parse(j.dueAt) <= this.now())
-        .sort((a,b) => a.dueAt.localeCompare(b.dueAt) || a.createdAt.localeCompare(b.createdAt));
+        .sort(byDeadline);
       for (const job of due) {
         if(generation!==this.generation)break;
         // A preceding awaited dispatch may have allowed an edit or cancellation.

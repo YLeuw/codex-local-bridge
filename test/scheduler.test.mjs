@@ -51,6 +51,54 @@ test('one-calendar-month limit clamps month ends and uses the selected time zone
   assert.throws(()=>scheduleTime('2027-04-15T12:01','Europe/Amsterdam',spring),/one month/);
 });
 
+for (const surface of ['list', 'delivery']) {
+  test(`overdue ${surface} orders whole seconds before fractional Now deadlines after restart`, async t => {
+    const f = fixture(t);
+    const first = f.scheduler.create(message({ text: 'Continue' }));
+    f.advance(60001);
+    const next = f.scheduler.create(message({ text: 'Follow up', timing: 'now', dueLocal: '' }));
+    f.advance(99);
+    const last = f.scheduler.create(message({ text: 'Last', timing: 'now', dueLocal: '' }));
+    const restored = new MessageScheduler(f.config);
+    const expected = [first.id, next.id, last.id];
+    if (surface === 'list') {
+      assert.deepEqual(restored.list().map(job => job.id), expected);
+      return;
+    }
+    await restored.tick();
+    await new MessageScheduler(f.config).tick();
+    assert.deepEqual(f.calls.map(job => job.id), expected);
+    assert.ok(f.calls.every(job => job.mode === 'queue'));
+    for (const id of expected) assert.equal(f.journal.entries.get(deliveryId(id)).state, 'complete');
+  });
+}
+
+test('a clock rollback delays the wake and a later readiness event catches up without replay', async t => {
+  const f = fixture(t);
+  const timers = [];
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => {
+    const timer = { callback, delay, unref() {} };
+    timers.push(timer);
+    return timer;
+  });
+  t.mock.method(globalThis, 'clearTimeout', () => {});
+  const job = f.scheduler.create(message());
+  f.scheduler.start();
+  t.after(() => f.scheduler.stop());
+  assert.equal(timers[0].delay, 60000);
+  f.advance(-3600000);
+  await timers[0].callback();
+  assert.equal(f.calls.length, 0);
+  assert.equal(timers[1].delay, 3660000);
+  f.advance(7200000);
+  f.scheduler.arm();
+  assert.equal(timers[2].delay, 0);
+  await timers[2].callback();
+  await timers[1].callback();
+  assert.deepEqual(f.calls.map(row => row.id), [job.id]);
+  assert.equal(f.journal.entries.get(deliveryId(job.id)).state, 'complete');
+});
+
 test('Now is persisted as immediately due and dispatches once through the normal journal',async t=>{
   const f=fixture(t),job=f.scheduler.create(message({timing:'now',dueLocal:''}));
   assert.equal(Date.parse(job.dueAt),START);await f.scheduler.tick();await f.scheduler.tick();
