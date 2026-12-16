@@ -254,6 +254,21 @@ test(
   { skip: process.platform !== 'win32' },
   async (t) => {
     const f = await fixture(t, true);
+    await action(f);
+    localOperator(f, 'revoke', f.authority.list()[0].id);
+    const { appendAudit } = await import('../src/audit-archive.mjs');
+    const schedule = JSON.parse(
+      readProtectedFile(path.join(f.runtime, 'schedules.json'), f.cipher)
+    ).audit;
+    const scheduleDir = path.join(f.runtime, 'schedule-segments');
+    const deviceDir = path.join(f.runtime, 'device-segments');
+    const oldSchedule = await appendAudit(scheduleDir, 'schedule', schedule, f.publicKey);
+    const oldDevice = await appendAudit(
+      deviceDir,
+      'device',
+      f.authority.exportAudit(),
+      f.publicKey
+    );
     const saved = await createStateBackup(f.runtime, { version: 'fixture', cipher: f.cipher });
     const source = path.join(f.runtime, 'backups', saved.backupId);
     const output = path.join(f.runtime, 'next-generation');
@@ -284,10 +299,41 @@ test(
       '--trusted-key',
       path.join(output, 'public-key.pem'),
       '--checkpoint-backup',
-      source
+      source,
+      '--schedule-checkpoint',
+      scheduleDir,
+      '--schedule-head',
+      oldSchedule.head,
+      '--device-checkpoint',
+      deviceDir,
+      '--device-head',
+      oldDevice.head
     );
     assert.equal(verified.verified, true);
     assert.equal(verified.backupId, result.backupId);
+    const segment = path.join(deviceDir, '00000001.json');
+    const altered = JSON.parse(await fs.readFile(segment));
+    altered.records[0].signature = '0'.repeat(128);
+    await fs.writeFile(segment, JSON.stringify(altered));
+    const refused = path.join(f.runtime, 'must-not-restore');
+    assert.throws(
+      () =>
+        run(
+          'restore',
+          '--backup',
+          snapshot,
+          '--trusted-key',
+          path.join(output, 'public-key.pem'),
+          '--destination',
+          refused,
+          '--device-checkpoint',
+          deviceDir,
+          '--device-head',
+          oldDevice.head
+        ),
+      (error) => error.status === 1 && /device attribution history/i.test(error.stderr)
+    );
+    await assert.rejects(fs.access(refused), { code: 'ENOENT' });
     assert.deepEqual(
       run(
         'verify-rotation',

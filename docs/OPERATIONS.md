@@ -239,7 +239,7 @@ To reject a signed backup that predates a known change, keep the full signed JSO
 node scripts/state-maintenance.mjs verify --backup <backup-directory> --trusted-key <trusted-public-key.pem> --schedule-checkpoint <schedule-audit.json> --device-checkpoint <device-audit.json>
 ```
 
-Each supplied audit must verify under the signer at its position in the candidate history. A newer revocation, divergent history or missing device history stops restoration before creating the destination. For a checkpoint saved before a key change, use its full signed JSON export or the original full backup. An archive directory supplied directly must include the handover to the current signer. Without an independent checkpoint the command cannot detect later changes to that history.
+Each supplied audit must verify under the signer at its position in the candidate history. A newer revocation, divergent history or missing device history stops restoration before creating the destination. For a checkpoint saved before a key change, supply the current trusted public key for the candidate and the original retained head for each archive. The verifier derives the historical signer from the authenticated candidate. Without an independent checkpoint the command cannot detect later changes to that history.
 
 Keep the restore guard in place and reconcile browser revocations and delivery receipts before activation. At startup, the server compares the schedule and device handovers before registry recovery or enrollment. If they differ, preserve both histories and restore a matching pair from a verified backup.
 

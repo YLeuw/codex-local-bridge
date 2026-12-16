@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { appendAudit, readArchive } from '../src/audit-archive.mjs';
+import { appendAudit, parseUnverifiedArchive } from '../src/audit-archive.mjs';
 import path from 'node:path';
 import { verifyStateBackup, restoreStateBackup } from '../src/state-backup.mjs';
 import { recoverStorageCipher, installRecoveredKey } from '../src/protected-storage.mjs';
@@ -120,7 +120,9 @@ try {
         )
           throw Error('Restore outside the retained archive.');
       }
-      return readArchive(file, kind, key, tip);
+      // Like the JSON path, defer signature checks to verifyStateBackup.
+      // Only the authenticated candidate knows which key signed this tip.
+      return (await parseUnverifiedArchive(file, kind, tip)).audit;
     };
     const scheduleCheckpoint = await checkpoint('schedule');
     const deviceCheckpoint = await checkpoint('device');

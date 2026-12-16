@@ -18,7 +18,17 @@ export async function readArchive(dir, kind, key, tip) {
 }
 
 async function inspectArchive(dir, kind, key, tip) {
+  const parsed = await parseUnverifiedArchive(dir, kind, tip);
+  verify(kind, parsed.audit, key);
+  return parsed;
+}
+
+// Equivalent to parsing a full JSON checkpoint. The retained tip checks
+// segment assembly only. Backup verification authenticates every signature
+// against the signer at this prefix of the verified candidate history.
+export async function parseUnverifiedArchive(dir, kind, tip) {
   if (
+    !['schedule', 'device'].includes(kind) ||
     typeof tip !== 'string' ||
     !/^[a-f0-9]{64}$/.test(tip) ||
     !(await fs.lstat(dir)).isDirectory()
@@ -70,9 +80,6 @@ async function inspectArchive(dir, kind, key, tip) {
     [field(kind)]: records,
     head: { sequence: records.length, hash: tip }
   };
-  // Replay the complete signed history so changes can refer to earlier
-  // enrollment proofs or jobs across a segment boundary.
-  verify(kind, audit, key);
   return { audit, count: names.length };
 }
 
