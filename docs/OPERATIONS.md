@@ -265,7 +265,7 @@ Keep the latest receipt for each request identity, including completed, pending 
 
 The outgoing signer binds both public keys and both prior audit heads. The incoming signer signs the enclosing records. Backup verification requires matching handovers in both histories and replays earlier approvals and revocations under their original keys. Keep an independent current public key and the latest audit heads. A trusted key alone cannot detect an older signed snapshot from the same signing period.
 
-The reader tests use synthetic histories. A live rotation still needs a protected generation switch, a retained receipt checkpoint across signing periods and recovery tests on either side of the switch. Treat a lost or compromised key as a separate recovery incident.
+The reader tests use synthetic histories. A retained full backup can predate the handover. Supply the current public key for the candidate and keep using `--checkpoint-backup` for the older snapshot. The verifier derives earlier signers from the authenticated candidate history and still checks receipt continuity. An earlier signer cannot authorize the candidate. A live rotation still needs a protected generation switch and recovery tests on either side of the switch. Treat a lost or compromised key as a separate recovery incident.
 
 Live log rotation also needs an atomic switch between verified generations. Keep the old generation readable until recovery from interruption on both sides of that switch has been demonstrated. Exporting segments alone does not lift the live device audit limit.
 

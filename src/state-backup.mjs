@@ -309,7 +309,6 @@ export async function verifyStateBackup(
   trustedPublicKey,
   { cipher, scheduleCheckpoint, deviceCheckpoint, checkpointBackup } = {}
 ) {
-  let retained;
   if (checkpointBackup !== undefined) {
     if (
       typeof checkpointBackup !== 'string' ||
@@ -317,13 +316,12 @@ export async function verifyStateBackup(
       (await fs.realpath(checkpointBackup)) === (await fs.realpath(backup))
     )
       throw Error('Use an independently retained checkpoint backup.');
-    retained = await verifySnapshot(checkpointBackup, trustedPublicKey, { cipher });
   }
   const { manifest } = await verifySnapshot(backup, trustedPublicKey, {
     cipher,
     scheduleCheckpoint,
     deviceCheckpoint,
-    retained
+    checkpointBackup
   });
   return manifest;
 }
@@ -366,14 +364,18 @@ function requireReceiptPrefix(previous, current) {
 async function verifySnapshot(
   backup,
   trustedPublicKey,
-  { cipher, scheduleCheckpoint, deviceCheckpoint, retained }
+  { cipher, scheduleCheckpoint, deviceCheckpoint, checkpointBackup, priorPins }
 ) {
   backup = await fs.realpath(backup);
   if ((await regular(path.join(backup, 'manifest.json'))).size > 16 * 1024 * 1024)
     throw Error('Backup manifest is too large.');
   const manifest = JSON.parse(await fs.readFile(path.join(backup, 'manifest.json'), 'utf8')),
     { signature, ...body } = manifest;
-  const key = crypto.createPublicKey(trustedPublicKey),
+  // Only an independently verified candidate may delegate trust backwards
+  // to a retained snapshot. Never let a candidate choose its own signer.
+  const key = crypto.createPublicKey(
+      priorPins?.has(manifest.publicKey) ? manifest.publicKey : trustedPublicKey
+    ),
     publicKey = key.export({ format: 'pem', type: 'spki' }).toString();
   if (
     key.asymmetricKeyType !== 'ed25519' ||
@@ -455,11 +457,6 @@ async function verifySnapshot(
   const { entries: receipts } = readReceiptFile(path.join(backup, 'receipts.jsonl'), {
     cipher: manifest.protection ? cipher : undefined
   });
-  if (retained) {
-    if (retained.manifest.protection && !manifest.protection)
-      throw Error('Backup predates the protected checkpoint. Refusing a storage downgrade.');
-    requireReceiptPrefix(retained.receipts, receipts);
-  }
   if (manifest.files.some((entry) => entry.name === 'composer-intents.cbe'))
     readComposerIntents(path.join(backup, 'composer-intents.cbe'), { cipher });
   const schedules = new ScheduleStore(
@@ -472,9 +469,21 @@ async function verifySnapshot(
     throw Error('Backup schedule signatures do not match its trusted identity.');
   const { sequence, hash } = schedules.events.at(-1);
   const scheduleHead = { sequence, hash };
+  let retained;
+  if (checkpointBackup !== undefined) {
+    const pins = new Set(
+      schedules.events.filter((event) => event.handover).map((event) => event.handover.from)
+    );
+    retained = await verifySnapshot(checkpointBackup, publicKey, { cipher, priorPins: pins });
+    if (retained.manifest.protection && !manifest.protection)
+      throw Error('Backup predates the protected checkpoint. Refusing a storage downgrade.');
+    requireReceiptPrefix(retained.receipts, receipts);
+  }
   if (
     retained &&
-    schedules.events[retained.scheduleHead.sequence - 1]?.hash !== retained.scheduleHead.hash
+    (schedules.events[retained.scheduleHead.sequence - 1]?.hash !== retained.scheduleHead.hash ||
+      verifiedPrefixKey(schedules.events, retained.scheduleHead.sequence, publicKey) !==
+        retained.manifest.publicKey)
   )
     throw Error('Backup does not contain the retained schedule checkpoint.');
   // Both histories are signed. Require the externally retained head to be

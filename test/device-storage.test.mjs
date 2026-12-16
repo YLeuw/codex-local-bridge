@@ -28,6 +28,14 @@ test('protected restore preserves revoked devices and pre-rotation signed checkp
   localOperator(f, 'revoke', f.authority.list()[0].id);
   const deviceCheckpoint = f.authority.exportAudit();
   const file = name => path.join(f.runtime, name);
+  const options={cipher:f.cipher,version:'fixture'};
+  const original = await createStateBackup(f.runtime,options);
+  const checkpointBackup = file('backups/'+original.backupId);
+  const journal = new Journal(file('receipts.jsonl'), {cipher:f.cipher,autoCompact:false});
+  await journal.run('additional_receipt_123','fixture',{},async()=>({ok:true}));
+  const newer = await createStateBackup(f.runtime,options);
+  const newerBackup = file('backups/'+newer.backupId);
+  await fs.copyFile(path.join(checkpointBackup,'receipts.jsonl'),file('receipts.jsonl'));
   const read = name => JSON.parse(readProtectedFile(file(name), f.cipher));
   const write = (name, value) => writeProtectedFile(file(name), JSON.stringify(value), f.cipher);
   const saved = read('schedules.json'), scheduleCheckpoint = structuredClone(saved.audit);
@@ -58,14 +66,16 @@ test('protected restore preserves revoked devices and pre-rotation signed checkp
     extend(saved.audit,'events',{handover:proof,changes:[],order,stateHash});
     write('schedules.json',saved);
   }
-  const options={cipher:f.cipher,version:'fixture'};
   stage(authorize({...body,device:{sequence:0,hash:null}}));
   await assert.rejects(createStateBackup(f.runtime,options),/handover/i);
   stage(handover);
   const snapshot=await createStateBackup(f.runtime,options);
   const destination=file('restored');
+  await assert.rejects(restoreStateBackup(file('backups/'+snapshot.backupId), destination, pin,
+    {cipher:f.cipher,checkpointBackup:newerBackup}),/receipt checkpoint/i);
+  await assert.rejects(fs.access(destination),{code:'ENOENT'});
   await restoreStateBackup(file('backups/'+snapshot.backupId), destination, pin,
-    {cipher:f.cipher,scheduleCheckpoint,deviceCheckpoint});
+    {cipher:f.cipher,scheduleCheckpoint,deviceCheckpoint,checkpointBackup});
   const restored=new DeviceAttribution({runtime:destination,cipher:f.cipher,signingKey:privateKey,origin});
   assert.equal(restored.list()[0].status,'revoked');
   assert.equal(restored.installationId,deviceCheckpoint.installationId);
