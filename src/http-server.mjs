@@ -230,7 +230,8 @@ export function createBridgeServer({
       if (restoreBlocked && url.pathname.startsWith('/api/') && url.pathname !== '/api/status')
         throw new HttpError(
           503,
-          'Restored state requires delivery reconciliation. Data and agent controls are disabled.'
+          'Restored state requires delivery reconciliation. Data and agent controls are disabled.',
+          'restore_review_required'
         );
       if (url.pathname === '/healthz' && req.method === 'GET') {
         const installation = crypto
@@ -393,7 +394,11 @@ export function createBridgeServer({
       if (!available())
         throw new HttpError(503, 'Phone access is disabled on this PC.', 'phone_access_disabled');
       if (restoreBlocked)
-        throw new HttpError(503, 'Restored state requires delivery reconciliation.');
+        throw new HttpError(
+          503,
+          'Restored state requires delivery reconciliation.',
+          'restore_review_required'
+        );
       refreshPublicConfig();
       checkOrigin(req);
       if (!req.headers.origin || req.headers.origin !== origin(req))
