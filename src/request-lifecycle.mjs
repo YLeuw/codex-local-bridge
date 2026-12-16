@@ -50,6 +50,8 @@ export class RequestLifecycle extends EventEmitter {
     this.requestScope = ports.requestScope;
     /** @type {Map<string,import('./lifecycle-contracts.js').RequestRecord>} */
     this.approvals = new Map();
+    /** @type {WeakMap<import('./lifecycle-contracts.js').RequestRecord,Promise<(write:()=>Promise<unknown>)=>Promise<unknown>>>} */
+    this.answerOwners = new WeakMap();
     /** @type {Map<string,string>} */
     this.requestIds = new Map();
     /** @type {Map<string,{resolve:(value:{status:string})=>void,reject:(reason:unknown)=>void}>} */
@@ -107,14 +109,26 @@ export class RequestLifecycle extends EventEmitter {
         .digest('hex')
         .slice(0, 40);
     this.requestIds.set(key, id);
-    this.approvals.set(id, {
+    /** @type {import('./lifecycle-contracts.js').RequestRecord} */
+    const record = {
       id,
       rpcId: m.id,
       method: m.method,
       params: m.params,
       status: 'pending',
       receivedAt: new Date().toISOString()
-    });
+    };
+    this.approvals.set(id, record);
+    if (this.rpc.captureAnswer) {
+      // Capture failure must never become an unhandled rejection while the
+      // operator reads the card. Do not recapture under a different account.
+      this.answerOwners.set(
+        record,
+        this.rpc.captureAnswer(m.id).catch((error) => async () => {
+          throw error;
+        })
+      );
+    }
     this.emit('event', { method: 'bridge/approval', params: { threadId: m.params?.threadId } });
   }
   /** @param {import('./lifecycle-contracts.js').RequestSnapshot} snapshot */
@@ -302,6 +316,7 @@ export class RequestLifecycle extends EventEmitter {
     } else
       throw new HttpError(409, 'This tool request must be handled in its originating IDE client.');
     request.status = 'sending';
+    let attempted = false;
     // A successful WebSocket write only confirms transport delivery. Keep the
     // card until the backend closes the request, including answers from VS Code.
     /** @type {ReturnType<typeof setTimeout>|undefined} */
@@ -314,8 +329,10 @@ export class RequestLifecycle extends EventEmitter {
           reject(
             new HttpError(
               504,
-              'Answer sent, but confirmation has not arrived. Check the chat before trying again.',
-              'delivery_unknown'
+              attempted
+                ? 'Answer sent, but confirmation has not arrived. Check the chat before trying again.'
+                : 'Could not verify the account in time. No answer was sent.',
+              attempted ? 'delivery_unknown' : 'account_unavailable'
             )
           ),
         15000
@@ -326,18 +343,23 @@ export class RequestLifecycle extends EventEmitter {
       clearTimeout(timer);
       this.answering.delete(id);
     });
+    const pending = this.answering.get(id);
     const epoch = this.rpc.epoch;
+    const write = async () => {
+      if (this.answering.get(id) !== pending || request.status !== 'sending') return;
+      if (
+        this.approvals.get(id) !== request ||
+        (this.rpc.epoch !== epoch &&
+          !this.rpc.pendingRequests?.().some((native) => sameEditorQuestion(request, native)))
+      )
+        return;
+      attempted = true;
+      return this.rpc.respond(request.rpcId, response);
+    };
+    const guard = this.answerOwners.get(request);
     Promise.resolve()
-      .then(() => {
-        if (
-          this.approvals.get(id) !== request ||
-          (this.rpc.epoch !== epoch &&
-            !this.rpc.pendingRequests?.().some((native) => sameEditorQuestion(request, native)))
-        )
-          return;
-        return this.rpc.respond(request.rpcId, response);
-      })
-      .catch((e) => this.answering.get(id)?.reject(e));
+      .then(async () => (guard ? (await guard)(write) : write()))
+      .catch((e) => pending?.reject(e));
     this.emit('event', {
       method: 'bridge/approval',
       params: { threadId: request.params?.threadId }
@@ -345,7 +367,7 @@ export class RequestLifecycle extends EventEmitter {
     try {
       return await outcome;
     } catch (e) {
-      request.status = 'unknown';
+      request.status = attempted ? 'unknown' : 'pending';
       throw e;
     }
   }

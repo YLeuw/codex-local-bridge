@@ -117,7 +117,7 @@ export class OwnerHub extends EventEmitter {
 export class RoutedRpc extends EventEmitter {
   constructor(fallback,hub){
     super();this.fallback=fallback;this.hub=hub;this.bindings=[];
-    this.deliveryOwners=new DeliveryOwners();
+    this.deliveryOwners=hub.deliveryOwners ??= new DeliveryOwners();
     const invalidate=owner=>this.deliveryOwners.invalidate(owner);
     hub.on('accountChanged',invalidate);this.bindings.push(()=>hub.off('accountChanged',invalidate));
     for(const source of [fallback,hub])for(const event of ['notification','request']){
@@ -135,6 +135,30 @@ export class RoutedRpc extends EventEmitter {
   }
   get ready(){return this.fallback.ready;}
   get epoch(){return this.fallback.epoch;}
+  async captureAnswer(id){
+    // A displaced editor can still own this callback. Never resolve it
+    // through whichever process happens to display the chat now.
+    const key=unscoped(id), hub=this.hub;
+    const owner=key && hub.owners.get(key[1]);
+    if(key && !owner)throw Error('The original editor is offline.');
+    const source=owner || this.fallback, epoch=source.epoch;
+    const read=()=>owner
+      ? hub.request(owner,'account/read',{refreshToken:false},2500)
+      : source.request('account/read',{refreshToken:false},2500);
+    const current=()=>owner ? hub.owners.get(owner.id)===owner : source.ready && source.epoch===epoch;
+    const guard=await this.deliveryOwners.begin(source,read,current);
+    const digest=await guard(value=>value);
+    const observations=this.deliveryOwners;
+    return async dispatch=>{
+      if(!digest)return guard(dispatch);
+      const live=key ? hub.owners.get(key[1]) : source;
+      if(!live)throw Error('The original editor is offline.');
+      const check=key ? ()=>hub.owners.get(key[1])===live : current;
+      const lookup=key ? ()=>hub.request(live,'account/read',{refreshToken:false},2500) : read;
+      const verify=await observations.begin(live,lookup,check,{expectedOwner:digest});
+      return verify(dispatch);
+    };
+  }
   beginDelivery(id,options){
     const owner=this.hub.routes.get(id), source=owner || this.fallback, epoch=this.epochFor(id);
     const read=()=>owner

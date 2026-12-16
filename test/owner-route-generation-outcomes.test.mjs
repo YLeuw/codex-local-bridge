@@ -1,3 +1,4 @@
+import {accountFixture} from './editor-account-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -84,6 +85,7 @@ test('former owner settings cannot change current conversation state while curre
 
 test('a displaced owner can confirm its original scoped answer without sending it to the current owner', { timeout: 3000 }, async t => {
   const f = await fixture(t), a = await f.connect('synthetic-A', ['target']);
+  accountFixture(a);
   await f.native(a, { id: 17, method: 'item/permissions/requestApproval', params: {
     threadId: 'target', turnId: 'synthetic-turn-A', permissions: { network: { enabled: true }, fileSystem: null }
   } });
@@ -91,7 +93,7 @@ test('a displaced owner can confirm its original scoped answer without sending i
   assert.ok(question);
   const b = await f.connect('synthetic-B', ['target']), receivedByB = [];
   b.on('message', raw => receivedByB.push(JSON.parse(raw.toString())));
-  const delivered = once(a, 'message');
+  const delivered = once(a, 'answerFrame');
   // Always observe rejection before assertions: fixture disposal must clean an unconfirmed answer.
   const answering = f.service.answer(question.id, { threadId: 'target', decision: 'decline' })
     .then(value => ({ value }), error => ({ error }));
@@ -321,4 +323,71 @@ test('concurrent schedule admissions share a fresh owner read and cannot proceed
   assert.equal(reads,2);
   workspace=null;
   await assert.rejects(capture(),{code:'schedule_owner_unavailable'});
+});
+
+for (const mode of ['same','workspace','account','provider','signed-out']) {
+  test('pending answer rechecks the original '+mode+' identity before replying', {timeout: 3000}, async t=>{
+    const f=await fixture(t);
+    const sent=[];
+    let userId='one', workspace='original', provider='chatgpt';
+    f.fallback.request=async(method, params)=>{
+      assert.equal(method,'account/read');
+      assert.deepEqual(params, {refreshToken:false});
+      return {requiresOpenaiAuth:true,account:provider ? {type:provider}:null,userId,
+        workspaceRouting:{chatgptAccountId:workspace}};
+    };
+    f.fallback.respond=async(id,result)=>{
+      sent.push([id,result]);
+      f.fallback.emit('notification',{method:'serverRequest/resolved',params:{threadId:'target',requestId:id}});
+    };
+    f.fallback.emit('request',{id:73,method:'item/commandExecution/requestApproval',
+      params:{threadId:'target',turnId:'one',command:'fixture'}});
+    await new Promise(setImmediate);
+    const [card]=f.service.approvalViews('target');
+    assert.equal(JSON.stringify(card).includes('original'),false);
+    if(mode==='workspace') workspace='other';
+    if(mode==='account') userId='two';
+    if(mode==='provider') provider='apiKey';
+    if(mode==='signed-out') provider=null;
+    f.fallback.emit('notification',{method:'account/updated',params:{}});
+    const answer=()=>f.service.answer(card.id,{threadId:'target',decision:'decline'});
+    if(mode!=='same'){
+      await assert.rejects(answer(),{code:mode==='signed-out'?'account_signed_out':'account_changed'});
+      assert.deepEqual(sent,[]);
+      assert.equal(f.service.approvalViews('target')[0].status,'pending');
+      userId='one';workspace='original';provider='chatgpt';
+      f.fallback.emit('notification',{method:'account/updated',params:{}});
+    }
+    assert.deepEqual(await answer(),{status:'answered'});
+    assert.deepEqual(sent,[[73,{decision:'decline'}]]);
+  });
+}
+
+test('a displaced editor cannot reuse a phone answer after changing its own account', {timeout: 5000}, async t=>{
+  const f=await fixture(t);
+  const a=await f.connect('first',['target']);
+  let user='original';
+  accountFixture(a,()=>user);
+  const answered=[];
+  a.on('answerFrame',raw=>answered.push(JSON.parse(raw)));
+  const initialRead=once(a,'message');
+  await f.native(a,{id:5,method:'item/commandExecution/requestApproval',params:{threadId:'target',turnId:'one',command:'fixture'}});
+  await initialRead;
+  const [card]=f.service.approvalViews('target');
+  const b=await f.connect('second',['target']);
+  const other=[];
+  b.on('message',raw=>other.push(JSON.parse(raw)));
+  user='replacement';
+  const answer=()=>f.service.answer(card.id,{threadId:'target',decision:'decline'});
+  await assert.rejects(answer(),{code:'account_changed'});
+  assert.equal(f.service.approvalViews('target')[0].status,'pending');
+  assert.deepEqual(answered,[]);
+  user='original';
+  const delivered=once(a,'answerFrame');
+  const sent=answer();
+  await delivered;
+  await f.native(a,{method:'serverRequest/resolved',params:{threadId:'target',requestId:5}});
+  assert.equal((await sent).status,'answered');
+  assert.deepEqual(answered,[{type:'answer',id:5,result:{decision:'decline'}}]);
+  assert.deepEqual(other,[]);
 });

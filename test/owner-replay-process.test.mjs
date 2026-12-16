@@ -12,6 +12,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   const m=JSON.parse(line);
   if(m.method==='initialize')write({id:m.id,result:{userAgent:'fixture-native'}});
   else if(m.method==='initialized'){write({method:'thread/started',params:{thread:{id:'fixture'}}});question(0);}
+  else if(m.method==='account/read')write({id:m.id,result:{requiresOpenaiAuth:true,account:{type:'chatgpt'},userId:'fixture-user',workspaceRouting:{chatgptAccountId:'fixture-workspace'}}});
   else if(m.method==='fixture/pid')write({id:m.id,result:{pid:process.pid}});
   else if(m.method==='fixture/resolve'){write({method:'serverRequest/resolved',params:{threadId:'fixture',requestId:m.params.requestId}});write({id:m.id,result:{}});}
   else if(m.method==='fixture/ask'){question(m.params.requestId);write({id:m.id,result:{}});}

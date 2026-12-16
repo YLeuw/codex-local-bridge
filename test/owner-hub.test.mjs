@@ -1,3 +1,4 @@
+import {accountFixture} from './editor-account-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -63,13 +64,14 @@ test('pending native callbacks survive service startup ordering and owner reconn
   native.observe(question(0));native.observe(question('0'));
   async function connect(){
     const ws=new WebSocket(`ws://127.0.0.1:${server.address().port}/api/owner`,{headers:{Authorization:'Bearer fixture'}});sockets.push(ws);await once(ws,'open');
+    accountFixture(ws);
     const ready=once(hub,'requestsSnapshot');ws.send(JSON.stringify({type:'hello',ownerId:'native',threads:['thread'],requests:native.snapshot(),requestsComplete:native.complete}));await ready;return ws;
   }
   let ws=await connect();
   // The relay connected before the service installed its request listener.
   const service=new BridgeService(rpc,{},{requestScope:'same-native-engine'});
   assert.equal(service.approvals.size,2);const first=[...service.approvals.values()].find(q=>JSON.parse(q.rpcId)[2]===0),second=[...service.approvals.values()].find(q=>JSON.parse(q.rpcId)[2]==='0');
-  const received=once(ws,'message'),answer=service.answer(first.id,{decision:'decline'});
+  const received=once(ws,'answerFrame'),answer=service.answer(first.id,{decision:'decline'});
   const frame=JSON.parse((await received)[0]);assert.equal(frame.type,'answer');assert.equal(frame.id,0);assert.deepEqual(frame.result,{permissions:{},scope:'turn'});
   native.observe({method:'serverRequest/resolved',params:{requestId:0}});
   ws.send(JSON.stringify({type:'native',message:{method:'serverRequest/resolved',params:{threadId:'thread',requestId:0}}}));await answer;

@@ -1,3 +1,4 @@
+import {accountFixture} from './editor-account-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
@@ -259,6 +260,7 @@ test('real owner routing retains A callback across B inventory and sends one exp
       headers: { Authorization: 'Bearer synthetic-owner-secret' }
     });
     sockets.push(socket);
+    accountFixture(socket);
     socket.on('message', raw => { const frame = JSON.parse(raw); if (frame.type === 'answer') answers.push(frame); });
     await once(socket, 'open');
     const ready = once(hub, 'requestsSnapshot');
@@ -288,7 +290,7 @@ test('real owner routing retains A callback across B inventory and sends one exp
   assert.deepEqual(resolved, []);
   assert.deepEqual(answersA, []);
   assert.deepEqual(answersB, []);
-  const delivered = once(a, 'message');
+  const delivered = once(a, 'answerFrame');
   const answer = service.answer(original.id, { threadId, decision: 'decline' });
   answer.catch(() => {});
   // The fallback can reconnect even between admission and the deferred write.
@@ -377,4 +379,32 @@ test('service replacement keeps uncertain answers only for identical callbacks o
   const fourth = replace(third, {}, changed);
   assert.notEqual(fourth.approvalViews(threadId)[0].id, third.approvalViews(threadId)[0].id);
   assert.equal(writes, 1);
+});
+
+test('an expired ownership check cannot send its answer after a later attempt begins', async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const f=fixture(t);
+  const gates=[Promise.withResolvers(),Promise.withResolvers()];
+  let attempt=0;
+  f.lifecycle.rpc.captureAnswer=async()=>async write=>{
+    await gates[attempt++].promise;
+    return write();
+  };
+  f.lifecycle.receive(callback('editor'));
+  const [card]=f.lifecycle.views(threadId);
+  const first=f.lifecycle.answer(card.id,{threadId,decision:'decline'});
+  await new Promise(setImmediate);
+  t.mock.timers.tick(15000);
+  await assert.rejects(first);
+  assert.equal(f.lifecycle.views(threadId)[0].status,'pending');
+  const next=f.lifecycle.answer(card.id,{threadId,decision:'decline'});
+  await new Promise(setImmediate);
+  gates[0].resolve();
+  await new Promise(setImmediate);
+  assert.deepEqual(f.responses,[]);
+  gates[1].resolve();
+  await new Promise(setImmediate);
+  assert.equal(f.responses.length,1);
+  f.lifecycle.resolve(scoped('editor',7));
+  assert.equal((await next).status,'answered');
 });
