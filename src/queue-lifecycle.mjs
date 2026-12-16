@@ -1,5 +1,6 @@
 // @ts-check
 import { EventEmitter } from 'node:events';
+import { queueRowHash } from './journal.mjs';
 /** @typedef {import('./lifecycle-contracts.js').QueuePorts} QueuePorts */
 
 // Owns queue intent and deadlines; agent execution stays behind the supplied RPC.
@@ -38,6 +39,10 @@ export class QueueLifecycle extends EventEmitter {
     this.nativeFallbackIds = new Set();
     /** @type {Set<string>} */
     this.nativeFallbackThreads = new Set();
+    /** @type {Map<string, Map<string,string>>} */
+    this.queueOwners = new Map();
+    /** @type {Set<string>} */
+    this.automaticHolds = new Set();
     this.closed = false;
     this.suspended = false;
   }
@@ -86,6 +91,8 @@ export class QueueLifecycle extends EventEmitter {
     this.disconnect();
     this.waitingQueues.clear();
     this.acceptedQueueThreads.clear();
+    this.queueOwners.clear();
+    this.automaticHolds.clear();
     this.unresolvedStops.clear();
     this.removeAllListeners();
   }
@@ -134,6 +141,36 @@ export class QueueLifecycle extends EventEmitter {
     this.queueTimers.delete(id);
   }
 
+  /** @param {string} id @param {string} queuedId @param {string|undefined|null} digest */
+  rememberOwner(id, queuedId, digest) {
+    if (!digest) return;
+    const rows = this.queueOwners.get(id) ?? new Map();
+    rows.set(queuedId, digest);
+    this.queueOwners.set(id, rows);
+  }
+
+  /** @param {string} id @param {string} queuedId @param {()=>boolean} current */
+  async startHead(id, queuedId, current) {
+    if (this.automaticHolds.has(queueRowHash(id, queuedId)))
+      throw Error(
+        'A manual delivery may already have reached Codex. Check the original chat before resending.'
+      );
+    const expectedOwner = this.queueOwners.get(id)?.get(queuedId);
+    const start = async () => {
+      // A Stop or handoff can arrive during the account lookup.
+      if (current())
+        await this.rpc.request('thread/queue/start', {
+          threadId: id,
+          queuedSubmissionId: queuedId
+        });
+    };
+    if (!expectedOwner) return start();
+    if (!this.rpc.beginDelivery)
+      throw Error('Cannot verify the queued account on this connection.');
+    const dispatch = await this.rpc.beginDelivery(id, { expectedOwner });
+    await dispatch(start);
+  }
+
   /** @param {string} id */
   advanceQueue(id) {
     const intentVersion = this.queueIntentVersions.get(id) || 0;
@@ -166,10 +203,7 @@ export class QueueLifecycle extends EventEmitter {
         this.nativeFallbackThreads.has(id)
       ) {
         this.cancelQueueDeadline(id);
-        await this.rpc.request('thread/queue/start', {
-          threadId: id,
-          queuedSubmissionId: data[0].id
-        });
+        await this.startHead(id, data[0].id, current);
         return;
       }
       const deadline = this.queueTimers.get(id);
@@ -188,10 +222,7 @@ export class QueueLifecycle extends EventEmitter {
           if (!current() || active) return;
           const page = await this.rpc.request('thread/queue/list', { threadId: id, limit: 1 });
           if (!current() || page.data[0]?.id !== queuedId) return;
-          await this.rpc.request('thread/queue/start', {
-            threadId: id,
-            queuedSubmissionId: queuedId
-          });
+          await this.startHead(id, queuedId, current);
         }).catch((e) =>
           this.emit('event', {
             method: 'bridge/queueDeferred',
@@ -201,7 +232,19 @@ export class QueueLifecycle extends EventEmitter {
       }, this.queueIdleMs);
       timer.unref?.();
       this.queueTimers.set(id, { timer, queuedId, ownerEpoch });
-    }).catch(() => {});
+    }).catch((error) => {
+      if (current())
+        this.emit('event', {
+          method: 'bridge/queueDeferred',
+          params: {
+            threadId: id,
+            message:
+              error?.code === 'account_changed'
+                ? 'Return to the original Codex account and workspace to start this queued message.'
+                : 'Could not verify queue activation. Check the original chat before retrying.'
+          }
+        });
+    });
   }
 
   /** @param {Iterable<import('./lifecycle-contracts.js').QueueReceipt>} entries */
@@ -270,7 +313,8 @@ export class QueueLifecycle extends EventEmitter {
       } else this.resumeQueue(id);
     /** @type {Map<string,Set<string>>} */
     const accepted = new Map();
-    for (const { state, result } of entries) {
+    for (const { state, result, ownerDigest, queueRowHash: held } of entries) {
+      if (held && (state === 'pending' || state === 'uncertain')) this.automaticHolds.add(held);
       if (
         state !== 'complete' ||
         result?.status !== 'queued' ||
@@ -282,6 +326,7 @@ export class QueueLifecycle extends EventEmitter {
       // after the loaded-thread snapshot. This alone never starts a message;
       // a later authoritative new native turn can re-arm its idle observer.
       this.acceptedQueueThreads.add(result.threadId);
+      this.rememberOwner(result.threadId, result.queuedId, ownerDigest);
       const ids = accepted.get(result.threadId) || new Set();
       ids.add(result.queuedId);
       accepted.set(result.threadId, ids);
