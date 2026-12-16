@@ -5,6 +5,7 @@ import {EventEmitter} from 'node:events';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import {WebSocketServer,WebSocket} from 'ws';
+import {HttpError} from './journal.mjs';
 import {RpcError} from './rpc.mjs';
 import {PendingNativeRequests} from './pending-native-requests.mjs';
 import {writeProtectedFile} from './protected-storage.mjs';
@@ -17,6 +18,7 @@ export class OwnerHub extends EventEmitter {
   constructor(server,token,{statusFile,questionFile,cipher}={}){
     super();this.owners=new Map();this.routes=new Map();this.routeEpochs=new Map();this.sequence=0;this.statusFile=statusFile;this.cipher=cipher;
     this.replayed = new WeakSet();
+    this.disputed = new Set();
     if (questionFile) this.questionOwners = new QuestionOwners(questionFile, cipher);
     const wss=this.wss=new WebSocketServer({noServer:true,maxPayload:64*1024*1024,perMessageDeflate:false});
     server.on('upgrade',(req,socket,head)=>{
@@ -46,13 +48,26 @@ export class OwnerHub extends EventEmitter {
         clearTimeout(ready);
         this.owners.get(frame.ownerId)?.ws.terminate();
         owner={id:frame.ownerId,ws,threads:new Set(),pending:new Map(),questions:new PendingNativeRequests(),epoch:crypto.randomUUID(),version:String(frame.version || '')};
+        owner.restored=new Set();
         this.owners.set(owner.id,owner);
         // A reconnect lists every chat seen by this process. It cannot
         // supersede a different live editor's more recent attachment.
         for(const id of frame.threads){
           const current=this.routes.get(id);
-          if(frame.reconnecting===true && current && current.id!==owner.id)continue;
-          this.claim(owner,id);
+          if(frame.reconnecting===true && current && current.id!==owner.id){
+            // Neither restored inventory proves which editor most recently
+            // attached. Keep the read route while retiring all send guards.
+            if(current.restored.has(id)){
+              owner.restored.add(id);
+              if(!this.disputed.has(id)){
+                this.disputed.add(id);
+                this.routeEpochs.set(id,crypto.randomUUID());
+                this.emit('routeChanged',id);
+              }
+            }
+            continue;
+          }
+          this.claim(owner,id,frame.reconnecting===true);
         }
         for(const message of frame.requests||[])this.native(owner,message,true);
         if(frame.requestsComplete!==undefined)this.emit('requestsSnapshot',{ownerId:owner.id,threadIds:[...owner.threads],requestIds:owner.questions.snapshot().map(message=>message.id),complete:frame.requestsComplete&&owner.questions.complete});
@@ -71,6 +86,13 @@ export class OwnerHub extends EventEmitter {
     ws.on('close',()=>{
       clearTimeout(ready);clearInterval(heartbeat);if(!owner)return;
       if(this.owners.get(owner.id)===owner)this.owners.delete(owner.id);
+      for(const id of owner.restored){
+        if(this.disputed.has(id) && ![...this.owners.values()].some(other=>other.restored.has(id))){
+          this.disputed.delete(id);
+          this.routeEpochs.set(id,crypto.randomUUID());
+          if(this.routes.get(id)!==owner)this.emit('routeChanged',id);
+        }
+      }
       // Retain the last route revision so returning to fallback cannot revive old reads.
       for(const id of owner.threads)if(this.routes.get(id)===owner){this.routes.delete(id);this.emit('routeChanged',id);}
       this.saveStatus();
@@ -94,10 +116,13 @@ export class OwnerHub extends EventEmitter {
     this.emit(m.id!==undefined?'request':'notification',m);
   }
   pendingRequests(){return [...this.owners.values()].flatMap(owner=>owner.questions.snapshot());}
-  claim(owner,id){
+  claim(owner,id,restored=false){
     if(typeof id!=='string' || !/^[\w-]{1,120}$/.test(id))return;
     owner.threads.add(id);
-    if(this.routes.get(id)!==owner){
+    if(restored)owner.restored.add(id);
+    else owner.restored.delete(id);
+    const resolved=!restored && this.disputed.delete(id);
+    if(this.routes.get(id)!==owner || resolved){
       this.routes.set(id,owner);
       // Reclaiming a chat starts a new route lifetime even on the same connection.
       this.routeEpochs.set(id,crypto.randomUUID());
@@ -193,7 +218,7 @@ export class RoutedRpc extends EventEmitter {
     // The route can outlive a closing socket. The fallback epoch advances
     // only after initialization, leaving a gap where its old value matches.
     const current=()=>{
-      if(!this.bindings.length || this.epochFor(id)!==epoch)return false;
+      if(!this.bindings.length || this.epochFor(id)!==epoch || this.hub.disputed?.has(id))return false;
       if(!owner)return !this.hub.routes.has(id) && this.fallback.ready===true;
       return this.hub.routes.get(id)===owner && this.hub.owners.get(owner.id)===owner &&
         owner.ws.readyState===WebSocket.OPEN;
@@ -208,7 +233,14 @@ export class RoutedRpc extends EventEmitter {
     // Both route handoffs and fallback reconnects invalidate earlier observations.
     return routeEpoch===undefined?this.epoch:JSON.stringify(['fallback',routeEpoch,this.epoch]);
   }
-  request(method,params={},timeout){const owner=this.hub.routes.get(params.threadId);return owner?this.hub.request(owner,method,params,timeout):this.fallback.request(method,params,timeout);}
+  request(method,params={},timeout){
+    const id=params.threadId;
+    if(this.hub.disputed?.has(id) && !['thread/read','thread/turns/list','thread/items/list','thread/queue/list','thread/goal/get'].includes(method)){
+      return Promise.reject(new HttpError(409,'Open this chat in its original editor to confirm which window should receive changes.','owner_changed'));
+    }
+    const owner=this.hub.routes.get(id);
+    return owner?this.hub.request(owner,method,params,timeout):this.fallback.request(method,params,timeout);
+  }
   respond(id,result){return unscoped(id)?this.hub.respond(id,result):this.fallback.respond(originalFallback(id),result);}
   reject(id,message){return unscoped(id)?this.hub.respond(id,undefined,{code:-32601,message}):this.fallback.reject(originalFallback(id),message);}
   dispose(){for(const off of this.bindings)off();this.bindings=[];}
