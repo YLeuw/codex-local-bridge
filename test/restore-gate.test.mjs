@@ -114,6 +114,7 @@ for (const configGate of [false, true])
           ...(body ? { body: JSON.stringify(body) } : {})
         });
         assert.equal(response.status, 503);
+        assert.equal((await response.json()).code, 'restore_review_required');
       }
       assert.equal(backendConnections, 0);
       assert.equal(fs.existsSync(path.join(runtime, 'backend.json')), false);

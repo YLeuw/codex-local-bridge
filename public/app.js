@@ -147,14 +147,18 @@ const composerDrafts=new ComposerDrafts({api,notice,onState:renderHeader,
 $('message').addEventListener('input',()=>composerDrafts.touch());
 async function leaveDraft({navigating=false}={}){const form=$('composer'),session=composerDrafts.current;if(navigating)form.inert=true;try{await attachments.whenIdle();if(composerDrafts.current===session)await composerDrafts.leave(id());}finally{if(navigating)form.inert=false;}}
 function requirePhoneAccess() {
-  if (state.protocolMismatch) throw Object.assign(new Error('Reload to match the PC version.'), {code:'protocol_mismatch'});
+  if (state.recoveryCode) throw Object.assign(new Error($('protocol-title').textContent), {code:state.recoveryCode});
   if (!state.phoneAccessDisabled) return;
   const error = new Error('Phone access is turned off. Use the PC app to pair again.');
   error.status = 503; error.code = 'phone_access_disabled'; throw error;
 }
-function showIncompatible() {
-  if (state.phoneAccessDisabled || state.protocolMismatch) return;
-  state.protocolMismatch=true;
+function showRecovery(code) {
+  if (state.phoneAccessDisabled || state.recoveryCode) return;
+  state.recoveryCode=code;
+  if (code==='restore_review_required') {
+    $('protocol-title').textContent='Review restored messages on your PC';
+    $('recovery-instructions').textContent='To avoid sending messages twice, delivery is paused after a backup restore. Check which messages were already sent on your PC, complete the restore review, then reload this page.';
+  }
   clearTimeout(reconnectTimer);
   reconnectTimer=null;
   pairToken=null;
@@ -192,7 +196,13 @@ async function api(url, data, proofRetried=false) {
       requirePhoneAccess();
       return result;
     }
-    catch (e) { if(e.code==='phone_access_disabled')showPhoneDisabled();if(e.code==='device_nonce_invalid'&&data?.requestId&&!proofRetried){deviceIdentity.pool=[];return api(url,data,true);}if (e.status === 401) showLogin(); throw e; }
+    catch (e) {
+      if(e.code==='phone_access_disabled')showPhoneDisabled();
+      if(e.code==='restore_review_required')showRecovery(e.code);
+      if(e.code==='device_nonce_invalid'&&data?.requestId&&!proofRetried){deviceIdentity.pool=[];return api(url,data,true);}
+      if (e.status === 401) showLogin();
+      throw e;
+    }
   }
   return httpApi(url,data);
 }
@@ -204,7 +214,7 @@ async function httpApi(url,data,probe=false,proofRetried=false) {
   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),data?45000:20000);
   try{
     res = await fetch(url, { signal:controller.signal,credentials: 'same-origin', ...(data ? { method: 'POST', headers: { 'Content-Type': 'application/json',...(proof?{'X-Bridge-Device-Proof':JSON.stringify(proof)}:{}) }, body: JSON.stringify(data) } : {}) });
-    if(url==='/api/status' && res.status===426)showIncompatible();
+    if(url==='/api/status' && res.status===426)showRecovery('protocol_mismatch');
     value = await res.json();
   }catch{
     requirePhoneAccess();
@@ -212,6 +222,7 @@ async function httpApi(url,data,probe=false,proofRetried=false) {
     const error=new Error(data?'Connection lost. Check the chat before retrying. Your input is kept.':'Reconnecting to your PC…');error.network=true;throw error;
   }finally{clearTimeout(timeout);}
   if (!res.ok && value.code==='phone_access_disabled') showPhoneDisabled();
+  if (!res.ok && value.code==='restore_review_required') showRecovery(value.code);
   requirePhoneAccess();
   if (!res.ok) {
     if(value.code==='device_nonce_invalid'&&data?.requestId&&!proofRetried){deviceIdentity.pool=[];return httpApi(url,data,probe,true);}
@@ -224,7 +235,15 @@ function notice(text, error = false) {
   $('notice').textContent = text; $('notice').classList.toggle('error', error); $('notice').hidden = false;
   clearTimeout(noticeTimer); noticeTimer = setTimeout(() => $('notice').hidden = true, error ? 14000 : 6000);
 }
-function showLogin() { if(state.phoneAccessDisabled)return;clearTimeout(reconnectTimer);reconnectTimer=null;$('reconnecting').hidden=true;$('login').hidden = false; $('app').hidden = true; closeTransport(); }
+function showLogin() {
+  if (state.phoneAccessDisabled || state.recoveryCode) return;
+  clearTimeout(reconnectTimer);
+  reconnectTimer=null;
+  $('reconnecting').hidden=true;
+  $('login').hidden=false;
+  $('app').hidden=true;
+  closeTransport();
+}
 async function login(token) {
   requirePhoneAccess();
   pairToken=token;
@@ -246,12 +265,13 @@ $('close-phone').onclick = () => $('phone-dialog').close();
 
 async function refreshStatus() {
   const status = await api('/api/status').catch(error=>{
-    if (error.status===426) showIncompatible();
+    if (error.status===426) showRecovery('protocol_mismatch');
     throw error;
   });
   // Older PCs did not advertise a version. A missing field is not proof
   // of incompatibility and must still allow normal negotiation.
-  if (status.liveProtocol!==undefined && status.liveProtocol!==encryptedProtocol) showIncompatible();
+  if (status.restoreReviewRequired===true) showRecovery('restore_review_required');
+  else if (status.liveProtocol!==undefined && status.liveProtocol!==encryptedProtocol) showRecovery('protocol_mismatch');
   requirePhoneAccess();
   state.status = status;
   deviceIdentity.enabled=state.status.deviceAttribution?.required===true;
@@ -1113,8 +1133,9 @@ function subscribe() {
   }, e => {
     if (!current() || e.network) return;
     if (e.code==='phone_access_disabled') return showPhoneDisabled();
+    if (e.code==='restore_review_required') return showRecovery(e.code);
     if (e.status===401) return showLogin();
-    if (e.status===426) return showIncompatible();
+    if (e.status===426) return showRecovery('protocol_mismatch');
     if ([502,503,504].includes(e.status)) { transport.retire(); return; }
     notice(e.message,true);
   });
@@ -1127,7 +1148,7 @@ function connectedTransport() {
   renderHeader();
 }
 function startFallback() {
-  if (state.phoneAccessDisabled || state.protocolMismatch) return;
+  if (state.phoneAccessDisabled || state.recoveryCode) return;
   clearTimeout(fallback?.confirmationTimer);
   fallback?.close();
   const source = fallback = new EventSource('/api/events'+(state.threadId ? '?threadId='+encodeURIComponent(state.threadId) : ''));
@@ -1158,7 +1179,7 @@ function startFallback() {
   source.onerror = () => { if (source === fallback) { closeTransport(); connectionLost(); } };
 }
 function connectEvents() {
-  if (state.phoneAccessDisabled || state.protocolMismatch) return;
+  if (state.phoneAccessDisabled || state.recoveryCode) return;
   if (socket?.ready) { subscribe(); return; }
   if (socket) return;
   if (fallback) { startFallback(); return; }
@@ -1171,21 +1192,21 @@ function connectEvents() {
   },reason => {
     if (socket !== transport) return;
     socket = null;
-    if (reason==='protocol_mismatch') { showIncompatible(); return; }
+    if (reason==='protocol_mismatch') { showRecovery('protocol_mismatch'); return; }
     if (opened) connectionLost(); else startFallback();
   });
 }
 async function boot() {
-  if (booting || state.phoneAccessDisabled) return;
+  if (booting || state.phoneAccessDisabled || state.recoveryCode) return;
   booting = true;
   try {
     await refreshStatus();
-    if (state.phoneAccessDisabled) return;
+    if (state.phoneAccessDisabled || state.recoveryCode) return;
     $('login').hidden = true; $('app').hidden = false; initialized = true;
     const selected = new URLSearchParams(location.search).get('chat');
     if (selected) await openThread(selected); else connectEvents();
   } catch (e) {
-    if(state.protocolMismatch)return;
+    if(state.recoveryCode)return;
     if(e.network||[502,503,504].includes(e.status))connectionLost();
     else if($('app').hidden&&e.status!==401){showLogin();$('login-error').textContent=e.message;}
     else if($('login').hidden)notice(e.message,true);
@@ -1198,13 +1219,13 @@ function suspendQueue() {
 }
 function connectionLost() {
   suspendQueue();
-  if (state.phoneAccessDisabled || state.protocolMismatch) return;
+  if (state.phoneAccessDisabled || state.recoveryCode) return;
   staleThreadStatuses();streamConnected = false; $('host-label').textContent = 'Reconnecting…'; $('connection-dot').classList.remove('connected'); renderHeader();
   if ($('app').hidden) { $('login').hidden = true; $('reconnecting').hidden = false; }
   scheduleReconnect();
 }
 function scheduleReconnect(delay) {
-  if (state.phoneAccessDisabled || state.protocolMismatch) return;
+  if (state.phoneAccessDisabled || state.recoveryCode) return;
   if (delay===0) {
     // Safari can deliver pageshow, online and visibilitychange together.
     if (state.checkingConnection) return;
@@ -1218,7 +1239,7 @@ function scheduleReconnect(delay) {
   }
   reconnectTimer = setTimeout(async () => {
     reconnectTimer = null;
-    if (state.phoneAccessDisabled) return;
+    if (state.phoneAccessDisabled || state.recoveryCode) return;
     state.checkingConnection=true;
     try {
       if (pairToken) await login(pairToken);
@@ -1233,7 +1254,7 @@ function scheduleReconnect(delay) {
   },delay);
 }
 function maybeUpdate(){
-  if (state.phoneAccessDisabled || state.protocolMismatch) return;
+  if (state.phoneAccessDisabled || state.recoveryCode) return;
   if ($('queue-edit').open || pendingQueueActions.size || composerAttempts.size) return;
   if(updating||!loadedBuild||loadedBuild.includes('__')||!state.status?.buildId||state.status.buildId===loadedBuild)return;
   pendingBuild=true;
@@ -1243,7 +1264,7 @@ function maybeUpdate(){
 }
 $('message').addEventListener('input',()=>{if(pendingBuild)setTimeout(maybeUpdate,500);});
 function foreground() {
-  if (state.phoneAccessDisabled || state.protocolMismatch) return;
+  if (state.phoneAccessDisabled || state.recoveryCode) return;
   if ($('app').hidden) { if ($('login').hidden) scheduleReconnect(0); return; }
   if (fallback) closeTransport();
   if (!socket?.ready) { scheduleReconnect(0); return; }

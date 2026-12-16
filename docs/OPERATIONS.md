@@ -87,6 +87,18 @@ These controls require updated web-server code to be loaded on the next normal l
 | Browser reports an unavailable app build | Refresh to load the currently available static assets. Capture the old/new build identifiers only if needed for a sanitized report. |
 | A schedule time is rejected | Check the schedule's displayed time zone. Invalid or ambiguous local times at clock changes are rejected. The default zone is Europe/Amsterdam. |
 
+### When the phone stops reconnecting
+
+| What the PC reports | What to do |
+|---|---|
+| Sign-in required (401) | Sign in again. If a browser's control key was revoked, review that device separately on the PC. A shared login can still read chats. |
+| Phone access turned off (`phone_access_disabled`) | Pair again on the PC and use the new link. |
+| Restore review (`restoreReviewRequired` or `restore_review_required`) | Reconcile restored deliveries and browser approvals on the PC before bringing the installation back online. Copy any unsent text before leaving the page. Use a fresh pairing link if access was rotated. |
+| Version mismatch (426 or a different live protocol) | Copy the draft and reload. If the warning persists, check the installed version on the PC. |
+| Connection loss or a temporary gateway error (502, 503 or 504) | Keep the page open. Check the private network if the PC stays unreachable. The two specific access and restore errors above take precedence over a generic 503. |
+
+Automatic connection retries start between 0.6 and 1.2 seconds. The upper bound doubles to a maximum of 30 seconds. Returning to the page can prompt an immediate check. The delay resets when the PC confirms the current chat subscription or sends the fallback stream confirmation. Reconnecting does not prove a pending message was delivered. Check its receipt before sending another copy.
+
 ## Scheduled work while the PC is off
 
 New schedules require Codex to confirm both the ChatGPT user and the workspace. If either identifier is unavailable, try signing in again or send directly. Editing the time or text keeps the original account binding. Windows may open the editor to prepare a due job. Before sending, the Bridge reads the account again, even after a restart. A mismatch prevents delivery and leaves the failed entry visible for review. Check the original chat before rescheduling.

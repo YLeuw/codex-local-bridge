@@ -13,7 +13,7 @@ try {
   const { assets, assetContents, buildId } = await import('../src/assets.mjs');
   browser = await webkit.launch();
   const origin = 'http://127.0.0.1:38919';
-  for (const scenario of ['incompatible','upgrade','disabled','transient']) {
+  for (const scenario of ['restore-pair','restore','restore-error','incompatible','upgrade','disabled','transient']) {
     const disabled = scenario === 'disabled';
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 }, deviceScaleFactor: 3,
@@ -29,9 +29,20 @@ try {
         assert.equal(url.origin, origin, 'No external traffic is permitted');
         if (url.pathname.startsWith('/api/')) {
           requests.push({ path: url.pathname, method: route.request().method() });
+          if (scenario==='restore-pair') {
+            assert.equal(url.pathname,'/api/login');
+            assert.equal(route.request().method(),'POST');
+            return route.fulfill({status:503,json:{code:'restore_review_required',error:'Review required'}});
+          }
           assert.equal(url.pathname, '/api/status', 'Only status may use HTTP in this fixture');
           assert.equal(route.request().method(), 'GET', 'No mutations permitted');
           statuses++;
+          if (scenario === 'restore') return route.fulfill({ json: {
+            backendReady:false, restoreReviewRequired:true, workspaces:[], buildId
+          } });
+          if (scenario === 'restore-error') return route.fulfill({ status:503, json:{
+            code:'restore_review_required', error:'Review required'
+          } });
           if (scenario === 'upgrade') return route.fulfill({status:426,body:'Upgrade required'});
           if (scenario === 'incompatible' || statuses === 6)
             return route.fulfill({json:{liveProtocol:'future-version',workspaces:[],buildId}});
@@ -76,8 +87,19 @@ try {
           }).catch(error => errors.push(error.message));
         });
       });
-      await page.goto(origin);
-      if (scenario === 'incompatible' || scenario === 'upgrade') {
+      await page.goto(scenario==='restore-pair' ? origin+'/#token=synthetic-fixture' : origin);
+      if (scenario.startsWith('restore')) {
+        await page.getByRole('heading', { name:'Review restored messages on your PC' }).waitFor({ timeout:3000 });
+        assert.equal(await page.locator('#app').isVisible(), false);
+        assert.equal(await page.locator('#login').isVisible(), false);
+        assert.equal(await page.getByRole('button', { name:'Reload' }).isVisible(), true);
+        await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+        await page.clock.fastForward(60000);
+        assert.equal(requests.length,1);
+        assert.equal(new URL(page.url()).hash,'');
+        assert.equal(sockets,0);
+        console.log('PASS '+scenario+' explains the PC review and stops recovery traffic');
+      } else if (scenario === 'incompatible' || scenario === 'upgrade') {
         await page.locator('#phone-incompatible').waitFor({state:'visible', timeout:3000});
         assert.equal(await page.locator('#login').isVisible(), false);
         assert.equal(await page.locator('#phone-disabled').isVisible(), false);

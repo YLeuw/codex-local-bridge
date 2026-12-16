@@ -272,7 +272,7 @@ async function dispatchVerified(req,method,url,getBody,transport={}){
 async function dispatchAction(req, method, url, getBody) {
   if(restoreBlocked){
     if(url.pathname==='/api/status'&&method==='GET')return {backendReady:false,backendError:'Restored state requires delivery reconciliation.',workspaces:[],version,buildId,restoreReviewRequired:true,timeZone:DEFAULT_TIME_ZONE,serverNow:new Date().toISOString()};
-    throw new HttpError(503,'Restored state requires delivery reconciliation. Data and agent controls are disabled.');
+    throw new HttpError(503,'Restored state requires delivery reconciliation. Data and agent controls are disabled.','restore_review_required');
   }
   if(method!=='GET'&&(maintenance.busy||lifecycleMaintenance))throw new HttpError(503,'Bridge state maintenance is running. Try again after it completes.');
   if(method==='POST'&&url.pathname==='/api/uploads'){const value=await getBody();return uploadImage(value.binary,{owner:req.deviceActor?.deviceId});}
