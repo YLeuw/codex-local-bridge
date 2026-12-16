@@ -33,13 +33,16 @@ export function installLiveSocket(server,{validate,authorized,clients,threadStre
     let pendingRefresh;
     // Permission may expire while dispatch or encryption is pending. Closing
     // here affects only the viewer. A committed action keeps its receipt.
-    const write = data => {
+    const write = (data, signInRequired) => {
       if (ws.readyState !== WebSocket.OPEN) return;
-      if (!authorized(req)) return ws.close(1008,'Phone access expired');
+      if (!signInRequired && !authorized(req)) return ws.close(1008,'Phone access expired');
       ws.send(data);
     };
-    const send = frame => {
+    const send = (frame, signInRequired=false) => {
       if (ws.readyState !== WebSocket.OPEN) return;
+      // Only a fixed denial can be delivered after expiry. Never forward
+      // dispatch results, error details or event fields on this path.
+      if (signInRequired) frame={id:frame.id,status:401,error:'Sign in.',code:'request_failed'};
       if (ws.bufferedAmount > 4*1024*1024) { ws.terminate(); return; }
       if(channel){
         if(!channel.ready)return;
@@ -56,9 +59,9 @@ export function installLiveSocket(server,{validate,authorized,clients,threadStre
           // Encryption is asynchronous: earlier writes can fill the socket
           // after admission. Allow one large frame, then force resynchronization.
           if(ws.bufferedAmount>4*1024*1024){ws.close(1013,'Live stream pressure');return;}
-          write(data);
+          write(data,signInRequired);
         }).catch(()=>ws.close(1008,'Channel error'));
-      } else write(ws.protocol === protocol ? encodeFrame(frame) : JSON.stringify(frame));
+      } else write(ws.protocol === protocol ? encodeFrame(frame) : JSON.stringify(frame),signInRequired);
     };
     let savedHead, savedFields, patches=false;
     const client = {threadId:null,close:()=>ws.close(1008,'Device controls revoked'),send(event) {
@@ -128,7 +131,7 @@ export function installLiveSocket(server,{validate,authorized,clients,threadStre
       if (!Number.isSafeInteger(frame?.id) || frame.id < 1 || pending >= 32) return ws.close(1008,'Invalid request');
       pending++;
       try {
-        if (!authorized(req)) throw new HttpError(401,'Sign in.');
+        if (!authorized(req)) return send({id:frame.id},true);
         const {binary:attachment,...metadata}=frame;
         validateInput(metadata);
         if(attachment!==undefined && !(attachment instanceof Uint8Array))throw new HttpError(400,'Invalid attachment.');
