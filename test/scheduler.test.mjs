@@ -243,14 +243,14 @@ test('a different workspace cannot replace the original scheduled prompt even wi
   const dispatch = await rpc.beginDelivery('thread1', {durable:true});
   const job = await dispatch(owner => f.scheduler.create(message(), undefined, owner));
   rpc.workspace = 'other';
-  await assert.rejects(f.scheduler.updateVerified(job.id, message({text:'replacement',ownerDigest:job.ownerDigest}), undefined, rpc, () => {}), {code:'account_changed'});
+  await assert.rejects(f.scheduler.updateVerified(job.id, message({text:'replacement',ownerDigest:job.ownerDigest,expectedRevision:job.revision}), undefined, rpc, () => {}), {code:'account_changed'});
   assert.deepEqual(new MessageScheduler(f.config).get(job.id), job);
 });
 
 test('concurrent verified edits cannot overwrite a newer save and the legacy edit binds on disk', async t => {
   const f = fixture(t), rpc = editAccount();
   const job = f.scheduler.create(message());
-  const edit = text => f.scheduler.updateVerified(job.id, message({text}), undefined, rpc, () => {});
+  const edit = text => f.scheduler.updateVerified(job.id, message({text,expectedRevision:f.scheduler.get(job.id).revision}), undefined, rpc, () => {});
   const results = await Promise.allSettled([edit('first'), edit('second')]);
   assert.equal(results.filter(r => r.status === 'fulfilled').length, 1);
   assert.equal(results.find(r => r.status === 'rejected').reason.code, 'schedule_changed');
@@ -263,7 +263,7 @@ test('concurrent verified edits cannot overwrite a newer save and the legacy edi
 
 test('revocation before a verified schedule edit preserves all original fields', async t => {
   const f = fixture(t), job = f.scheduler.create(message());
-  await assert.rejects(f.scheduler.updateVerified(job.id, message({text:'replacement'}), undefined, editAccount(), () => {
+  await assert.rejects(f.scheduler.updateVerified(job.id, message({text:'replacement',expectedRevision:job.revision}), undefined, editAccount(), () => {
     throw new HttpError(403, 'Revoked', 'device_not_approved');
   }), {code:'device_not_approved'});
   assert.deepEqual(new MessageScheduler(f.config).get(job.id), job);
