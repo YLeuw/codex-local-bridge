@@ -54,6 +54,7 @@ jobs:
       - run: node scripts/draft-browser-check.mjs --webkit
       - run: node scripts/approval-browser-check.mjs --webkit
       - run: node scripts/history-browser-check.mjs --webkit
+      - run: node scripts/history-profile.mjs
       - run: node scripts/plan-browser-check.mjs --webkit
       - run: node scripts/live-ui-browser-check.mjs --webkit
       - run: node scripts/child-stream-browser-check.mjs --webkit
