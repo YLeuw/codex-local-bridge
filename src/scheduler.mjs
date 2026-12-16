@@ -234,7 +234,27 @@ export class MessageScheduler extends EventEmitter {
       Math.max(0,Math.min(next-now,2147483647)));
     this.timer.unref();
   }
-  start() { this.started = true; this.arm(); }
+  start() {
+    this.started = true;
+    if (!this.running) return this.arm();
+    // A previous generation can still be awaiting editor startup. Its retired
+    // timer cannot re-arm this generation, so give the new start its own wake.
+    if (this.startWhenIdle) return;
+    const generation = this.generation;
+    this.startWhenIdle = () => {
+      this.startWhenIdle = null;
+      if (this.started && this.generation === generation) this.arm();
+    };
+    this.once('idle', this.startWhenIdle);
+  }
   whenIdle(){return this.running?new Promise(resolve=>this.once('idle',resolve)):Promise.resolve();}
-  stop() { this.started = false; this.generation++;this.prepared.clear();this.prepareRetry.clear();clearTimeout(this.timer); }
+  stop() {
+    this.started = false;
+    this.generation++;
+    if (this.startWhenIdle) this.off('idle', this.startWhenIdle);
+    this.startWhenIdle = null;
+    this.prepared.clear();
+    this.prepareRetry.clear();
+    clearTimeout(this.timer);
+  }
 }

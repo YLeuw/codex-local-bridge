@@ -36,6 +36,60 @@ for (const restart of [false, true]) {
   });
 }
 
+for (const restart of [false, true]) {
+  test(`Stop during editor preparation preserves overdue Queue${restart ? ' and re-arms after restart' : ''}`, async t => {
+    const f = scheduler(t);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const prepare = f.scheduler.prepare;
+    f.scheduler.prepare = async job => {
+      entered.resolve();
+      await release.promise;
+      assert.equal(job.mode, 'queue');
+      return prepare(job);
+    };
+    const before = fs.readFileSync(f.file);
+    f.scheduler.start();
+    const retired = f.timers.at(-1);
+    const preparing = retired.callback();
+    await entered.promise;
+    f.scheduler.stop();
+    if (restart) f.scheduler.start();
+    release.resolve();
+    await preparing;
+    assert.deepEqual(f.calls, ['prepare']);
+    assert.deepEqual(fs.readFileSync(f.file), before);
+    assert.equal(f.timers.length, restart ? 2 : 1);
+    if (!restart) return;
+    await retired.callback();
+    assert.deepEqual(f.calls, ['prepare']);
+    await f.timers.at(-1).callback();
+    assert.deepEqual(f.calls, ['prepare', 'prepare', 'deliver']);
+    const stored = f.scheduler.jobs.get('synthetic-job');
+    assert.equal(stored.status, 'delivered');
+    assert.equal(stored.result.status, 'queued');
+  });
+}
+
+test('a later Stop cancels a deferred restart without adding duplicate idle listeners', async t => {
+  const f = scheduler(t);
+  const release = Promise.withResolvers();
+  f.scheduler.prepare = () => release.promise;
+  f.scheduler.start();
+  const preparing = f.timers.at(-1).callback();
+  f.scheduler.stop();
+  f.scheduler.start();
+  f.scheduler.start();
+  assert.equal(f.scheduler.listenerCount('idle'), 1);
+  f.scheduler.stop();
+  assert.equal(f.scheduler.listenerCount('idle'), 0);
+  release.resolve();
+  await preparing;
+  assert.equal(f.timers.length, 1);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.scheduler.jobs.get('synthetic-job').status, 'scheduled');
+});
+
 test('explicit manual scheduler tick remains available independently of timer enablement', async t => {
   const f = scheduler(t); f.scheduler.stop(); await f.scheduler.tick();
   assert.deepEqual(f.calls, ['prepare', 'deliver']);
