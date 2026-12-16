@@ -29,6 +29,57 @@ test('ordinary image detail null from the actual backend does not hide a mixed p
  f.rows=[{...f.rows[0],input:[{type:'image',url,detail:'high'}]}];await f.queue.load('thread');assert.equal(f.queue.isEnabled('thread'),false,'Never discard a non-default image detail setting');
 });
 
+test('a change between native pages restarts at the head without publishing a mixed queue',async t=>{
+  const f=fixture(t),published=[],cursors=[];
+  const [first,second]=f.rows;
+  const original=f.manager.sendRequest.bind(f.manager);
+  f.queue.subscribe(id=>published.push(f.queue.read(id)?.map(row=>row.id)));
+  f.manager.sendRequest=async(method,params)=>{
+    if(method!=='thread/queue/list')return original(method,params);
+    cursors.push(params.cursor);
+    if(cursors.length===1)return {data:[first],nextCursor:'tail'};
+    if(cursors.length===2){
+      f.events.emit('thread/queue/changed',{params:{threadId:'thread'}});
+      return {data:[first],nextCursor:'obsolete'};
+    }
+    return {data:[second],nextCursor:null};
+  };
+  assert.equal(await f.queue.observe('thread'),true);
+  assert.deepEqual(cursors,[undefined,'tail',undefined]);
+  assert.deepEqual(published,[[second.id]]);
+  assert.deepEqual(f.admissions,[]);
+});
+
+test('native queues refuse malformed or looping cursors before exposing partial controls',async t=>{
+  for(const cursor of ['cycle',{},false,'']){
+    const f=fixture(t);
+    let reads=0;
+    f.manager.sendRequest=async(method)=>{
+      assert.equal(method,'thread/queue/list');
+      reads++;
+      return {data:[],nextCursor:cursor};
+    };
+    await assert.rejects(f.queue.observe('thread'),error=>error.code==='native_queue_unsupported');
+    assert.equal(reads,cursor==='cycle'?2:1);
+    assert.equal(f.queue.read('thread'),undefined);
+    assert.deepEqual(f.admissions,[]);
+  }
+});
+
+test('a change during the initial turn read cannot briefly publish the removed head',async t=>{
+  const f=fixture(t),published=[];
+  f.queue.subscribe(id=>published.push(f.queue.read(id)?.map(row=>row.id)));
+  f.beforeReply=async method=>{
+    if(method==='thread/turns/list'){
+      f.rows=f.rows.slice(1);
+      f.events.emit('thread/queue/changed',{params:{threadId:'thread'}});
+    }
+  };
+  await f.queue.observe('thread');
+  assert.deepEqual(published,[['server_two']]);
+  assert.deepEqual(f.calls.map(call=>call.method),['thread/queue/list','thread/turns/list','thread/queue/list']);
+});
+
 test('server notifications arriving during a load are drained without intervals; disposal rejects late results',async t=>{
  const f=fixture(t);await f.queue.observe('thread');let release,started;const began=new Promise(resolve=>started=resolve);let once=true;
  f.beforeReply=async method=>{if(method==='thread/queue/list'&&once){once=false;started();await new Promise(resolve=>release=resolve);}};

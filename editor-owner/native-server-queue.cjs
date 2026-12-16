@@ -59,12 +59,21 @@ class NativeServerQueue {
     this.check(id);this.dirty.add(id);if(this.pending.has(id))return this.pending.get(id);
     const task=Promise.resolve().then(async()=>{
       try{
-        while(this.dirty.delete(id)){
+        refresh: while(this.dirty.delete(id)){
           this.check(id);let cursor,items=[],pages=0;const turnVersion=this.turnVersions.get(id)||0;
+          const cursors=new Set();
           do{
             const page=await this.manager.sendRequest('thread/queue/list',{threadId:id,cursor});this.check(id);
-            if(!Array.isArray(page?.data)||++pages>40||items.length+page.data.length>2000)throw failure('The native server queue format changed.');
+            // A change can move the same submission across a page boundary.
+            // Discard the whole traversal before validating or publishing it.
+            if(this.dirty.has(id))continue refresh;
+            if(!Array.isArray(page?.data)||items.length+page.data.length>2000)throw failure('The native server queue format changed.');
             items.push(...page.data);cursor=page.nextCursor;
+            pages++;
+            if(cursor!=null){
+              if(typeof cursor!=='string'||!cursor||cursors.has(cursor)||pages>=40)throw failure('The native server queue cursor is invalid.');
+              cursors.add(cursor);
+            }
           }while(cursor);
           if(new Set(items.map(item=>item?.id)).size!==items.length)throw failure('The native server queue has ambiguous identities.');
           const messages=items.map(item=>this.decode(id,item));
@@ -75,6 +84,7 @@ class NativeServerQueue {
             if((this.turnVersions.get(id)||0)===turnVersion&&data[0]&&!['completed','inProgress'].includes(data[0].status))this.paused.add(id);
             this.turnStateRead.add(id);
           }
+          if(this.dirty.has(id))continue;
           this.states.set(id,{items,messages,unsupported:messages.some(message=>message===null)});this.publish(id);
         }
       }catch(error){if(!this.closed){this.states.set(id,{unsupported:true,items:[],messages:[]});this.publish(id);}throw error;}

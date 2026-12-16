@@ -17,27 +17,94 @@ export class QueuedMessagesView {
   constructor({panel,list,count,help,more,loadMore,onAction,actionState,actionAttempts}) {
     Object.assign(this,{panel,list,count,help,more,loadMore,onAction,actionState,actionAttempts});
     this.accepted=new Map();this.extra=new Map();this.visibleIds=new Set();this.signature='';this.headSignature='';this.cursor=null;this.loading=false;this.generation=0;
+    this.depth=0;
+    this.visited=new Set();
     more.onclick=()=>this.next();
   }
-  clear(){this.accepted.clear();this.extra.clear();this.visibleIds.clear();this.signature='';this.headSignature='';this.detail=null;this.cursor=null;this.loading=false;this.generation++;this.list.replaceChildren();this.panel.hidden=true;this.panel.open=false;this.more.disabled=false;this.more.hidden=true;}
+  clear(){
+    this.accepted.clear();this.extra.clear();this.visibleIds.clear();this.signature='';this.headSignature='';
+    this.detail=null;this.cursor=null;this.loading=false;this.generation++;
+    this.depth=0;this.visited.clear();this.suspended=false;this.panel.inert=false;
+    this.list.replaceChildren();this.panel.hidden=true;this.panel.open=false;this.more.disabled=false;this.more.hidden=true;
+  }
+  suspend(){
+    this.suspended=true;
+    this.panel.inert=true;
+    this.generation++;
+    this.headSignature=null;
+  }
+  resume(){
+    this.suspended=false;
+    this.panel.inert=false;
+    this.headSignature=null;
+  }
+  fresh(detail){
+    if (!detail.queue || detail.queue.error) {
+      this.suspend();
+    } else {
+      this.resume();
+    }
+    // A native invalidation can affect only a later page. Even an identical
+    // first page does not certify the old cursor chain.
+    this.headSignature=null;
+    this.render(detail);
+  }
   accept(item){this.accepted.set(item.id,{...item,awaitingSnapshot:true});if(this.detail)this.render(this.detail,false,true);}
-  async next(){
-    if(this.loading||!this.cursor)return;
-    const generation=this.generation;this.loading=true;this.more.disabled=true;
+  next(){
+    if(this.loading||this.suspended||!this.cursor)return;
+    this.depth=this.visited.size+1;
+    return this.fetchPages();
+  }
+  async fetchPages(){
+    if(this.loading || this.suspended || !this.cursor || this.visited.size>=this.depth)return;
+    const generation=this.generation;
+    const request=Symbol();
+    this.loading=request;this.more.disabled=true;
     try{
-      const page=await this.loadMore(this.cursor);if(generation!==this.generation)return;
-      for(const q of page.data)this.extra.set(q.id,q);this.cursor=page.nextCursor;
-      this.render(this.detail,true);
-    }catch{if(generation===this.generation)this.help.textContent='Could not load more queued messages. Try again.';}
-    finally{if(generation===this.generation){this.loading=false;this.more.disabled=false;}}
+      while(this.cursor && this.visited.size<this.depth){
+        const cursor=this.cursor;
+        const page=await this.loadMore(cursor);
+        if(generation!==this.generation)return;
+        if(page.error || !Array.isArray(page.data) ||
+            (page.nextCursor!=null && (typeof page.nextCursor!=='string'||!page.nextCursor)) ||
+            page.nextCursor===cursor ||
+            (page.nextCursor && this.visited.has(page.nextCursor)))throw Error('Invalid queue page');
+        const seen=new Set([...this.detail.queue.data.map(q=>q.id),...this.extra.keys()]);
+        for(const q of page.data){
+          if(!q?.id||seen.has(q.id))throw Error('Overlapping queue page');
+          seen.add(q.id);
+        }
+        this.visited.add(cursor);
+        for(const q of page.data)this.extra.set(q.id,q);
+        this.cursor=page.nextCursor;
+        if(!this.cursor)this.depth=this.visited.size;
+        this.render(this.detail,true);
+      }
+    }catch{
+      if(generation===this.generation){
+        this.depth=this.visited.size;
+        this.help.textContent='Could not load more queued messages. Try again.';
+      }
+    }finally{
+      // Multiple invalidations during one request need only one fresh chain.
+      if(this.loading===request){
+        this.loading=false;this.more.disabled=false;
+        if(generation!==this.generation)this.fetchPages();
+      }
+    }
   }
   render(detail,paging=false,local=false){
     this.detail=detail;
     const queue=detail.queue||{data:[],nextCursor:null}, delivered=new Set((detail.items||[]).map(x=>x.item||x).filter(x=>x.type==='userMessage').map(x=>x.clientId).filter(Boolean));
     // A current snapshot replaces pages so consumed queue items cannot linger.
-    const headSignature=JSON.stringify(queue.data);
-    if(!paging&&headSignature!==this.headSignature){this.extra.clear();this.cursor=queue.nextCursor;this.headSignature=headSignature;}
-    else if(!paging&&!this.extra.size)this.cursor=queue.nextCursor;
+    const headSignature=JSON.stringify([queue.data,queue.nextCursor,detail.streamId]);
+    if(!paging&&!local&&headSignature!==this.headSignature){
+      this.generation++;
+      this.extra.clear();this.visited.clear();
+      this.cursor=queue.nextCursor;this.headSignature=headSignature;
+      if(!this.cursor&&!queue.error)this.depth=0;
+      this.fetchPages();
+    }
     const saved=new Map([...(queue.data||[]),...this.extra.values()].map(q=>[q.id,{...q,starting:false}]));
     const savedClientIds=new Set([...saved.values()].map(q=>q.clientUserMessageId).filter(Boolean));
     for(const [id,q]of this.accepted){

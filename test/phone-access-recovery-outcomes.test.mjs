@@ -24,6 +24,8 @@ function fixture(responses, warm = false) {
   element('phone-disabled').textContent = (html.match(/<section\b[^>]*\bid="phone-disabled"[^>]*>([\s\S]*?)<\/section>/)?.[1] || '').replace(/<[^>]*>/g, ' ');
   const context = vm.createContext({
     AbortController, URLSearchParams,
+    pushedQueue: { revision: 42 },
+    queuedMessages: { suspend() { this.suspended = true; } },
     fetch: async (url, options) => {
       requests.push({ url, method: options?.method || 'GET' });
       const response = responses[Math.min(requests.length - 1, responses.length - 1)];
@@ -62,6 +64,8 @@ for (const warm of [false, true]) {
     const f = fixture([{ status: 503, body: { code: 'phone_access_disabled', error: 'Phone access is disabled.' } }], warm);
     if (warm) { f.context.connectionLost(); await f.tick(); }
     else await f.context.boot();
+    assert.equal(f.context.pushedQueue, null);
+    assert.equal(f.context.queuedMessages.suspended, true);
     const visible = ['phone-disabled', 'notice', 'login-error', 'host-label'].filter((id) => !f.element(id).hidden).map((id) => f.element(id).textContent).join(' ');
     assert.match(visible, /(?:local|PC|computer).*(?:pair|enable|access)|(?:pair|enable).*(?:local|PC|computer)/i,
       'Permanent disablement must explain the local-PC operator/re-pair action');

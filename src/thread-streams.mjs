@@ -69,7 +69,17 @@ export class ThreadStreams {
       this.watches.set(id, watch);
     }
     watch.listeners.add(send);
-    if (watch.latest) { send(watch.latest); this.invalidate(id,0); }
+    if (watch.latest) {
+      const {latest}=watch;
+      if(this.readQueue){
+        // A shared transcript can paint immediately. Queue controls belong
+        // to the current owner and need a new read on reconnect.
+        const queue={data:[],nextCursor:null,error:'Refreshing queued messages…'};
+        send({...latest,params:{...latest.params,detail:{...latest.params.detail,queue}}});
+        this.queueChanged(id);
+      }else send(latest);
+      this.invalidate(id,0);
+    }
     else if (!watch.busy) this.tick(watch);
     return () => {
       watch.listeners.delete(send);
@@ -99,8 +109,9 @@ export class ThreadStreams {
     try {
       while (w.queueDirty && w.listeners.size) {
         w.queueDirty = false;
+        const owner=w.owner;
         const queue = await this.readQueue(w.id);
-        if (w.queueDirty || !w.listeners.size) continue;
+        if (owner!==w.owner || w.queueDirty || !w.listeners.size) continue;
         const revision = this.revision();
         w.queueUpdate = {queue,revision};
         if (w.latest) Object.assign(w.latest.params.detail,{queue,queueRevision:revision});
@@ -108,8 +119,13 @@ export class ThreadStreams {
       }
     } finally { w.queueReading = false; }
   }
-  reset() {
+  reset(id) {
     for (const w of this.watches.values()) {
+      if(id!==undefined && w.id!==id)continue;
+      w.owner=Symbol();
+      w.latest=null;
+      w.queueUpdate=null;
+      w.queueDirty=false;
       w.initial = true;
       this.invalidate(w.id,0);
     }
@@ -135,6 +151,7 @@ export class ThreadStreams {
   async tick(w) {
     if (!w.listeners.size || w.busy) return;
     w.busy = true;
+    const owner=w.owner;
     let retry = false;
     try {
       const revision = this.revision();
@@ -143,13 +160,14 @@ export class ThreadStreams {
       const previous = w.latest?.params.detail;
       const detail = !connect && this.readSaved && !previous?.controlled && previous?.historyView === 'saved'
         ? await this.readSaved(previous) : await this.read(w.id,{connect});
-      if (!w.listeners.size) return;
+      if (!w.listeners.size || owner!==w.owner) return;
       const file = detail.controlled&&!detail.nativeIdentityRefresh ? null : detail.thread?.path;
       try {
         this.observe(w,file);
         if (this.includeActivity&&file&&!detail.controlled) detail.observed = {...await w.activity.read(file, await fs.stat(file))};
         if (!detail.controlled && !w.watcher) retry = true;
       } catch { retry = true; }
+      if(owner!==w.owner || !w.listeners.size)return;
       if(retry&&!this.retryOnError)detail.childState='stale';
       if (w.queueUpdate?.revision > revision) {
         detail.queue = w.queueUpdate.queue;
@@ -168,6 +186,7 @@ export class ThreadStreams {
       }else w.latest = event;
       for (const send of w.listeners) send(event);
     } catch {
+      if(owner!==w.owner)return;
       w.initial = true; retry = true;
       for (const send of w.listeners) send({method:'bridge/streamError',params:{threadId:w.id,error:'Chat updates are reconnecting.'}});
     } finally {
