@@ -1,53 +1,6 @@
-const bounded = (value) => (typeof value === 'string' ? value.slice(0, 18000) : undefined);
-export function visibleChildItem(item, project = (value) => value) {
-  if (
-    !item ||
-    /(?:^|[.\/])(?:request_user_input(?:_async)?|requestUserInput|request_approval|requestApproval)$/.test(
-      item.tool || item.name || ''
-    ) ||
-    typeof item.id !== 'string' ||
-    item.hidden ||
-    !publicPhase(item.channel) ||
-    !publicPhase(item.phase)
-  )
-    return null;
-  item = project(item);
-  if (
-    !item ||
-    typeof item.id !== 'string' ||
-    item.hidden ||
-    !publicPhase(item.channel) ||
-    !publicPhase(item.phase)
-  )
-    return null;
-  const fields = {
-    agentMessage: ['text', 'phase'],
-    plan: ['text'],
-    commandExecution: ['command', 'aggregatedOutput', 'status', 'exitCode'],
-    fileChange: ['status'],
-    imageView: [],
-    savedToolCall: ['toolTitle', 'label', 'status', 'outputPreview', 'imageCount'],
-    mcpToolCall: ['server', 'tool', 'status'],
-    dynamicToolCall: ['tool', 'status']
-  };
-  if (!Object.hasOwn(fields, item.type)) return null;
-  const safe = { id: item.id, type: item.type };
-  for (const key of fields[item.type])
-    if (item[key] != null)
-      safe[key] =
-        typeof item[key] === 'string'
-          ? bounded(item[key])
-          : typeof item[key] === 'number'
-            ? item[key]
-            : undefined;
-  if (Number.isSafeInteger(item.bridgeProjectedOrdinal))
-    safe.bridgeProjectedOrdinal = item.bridgeProjectedOrdinal;
-  for (const key of ['bridgeLegacyId', 'bridgeNativeId', 'bridgeTurnId'])
-    if (typeof item[key] === 'string') safe[key] = item[key];
-  return safe;
-}
-const publicPhase = (value) =>
-  value == null || ['commentary', 'final', 'final_answer'].includes(value);
+import { bounded, publicPhase, visibleChildItem } from './public-child-item.mjs';
+export { visibleChildItem };
+
 const publicItem = (item) => item && publicPhase(item.channel) && publicPhase(item.phase);
 const deltaTypes = {
   'item/agentMessage/delta': 'agentMessage',
