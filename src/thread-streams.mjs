@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import {openRollout} from './rollout-file.mjs';
 import { watch as watchFile } from 'node:fs';
 import path from 'node:path';
 import { checkId } from './validation.mjs';
@@ -10,23 +11,38 @@ const MAX_TAIL = 512 * 1024;
 // raw tool results never leave this reader. The normal history API supplies
 // the visible conversation, including its paging and output limits.
 export class RolloutActivity {
-  constructor() { this.offset = 0; this.partial = ''; this.initialized = false; this.value = {}; }
+  constructor() { this.offset = 0; this.partial = Buffer.alloc(0); this.value = {}; }
   async read(file, stat) {
     if (!file?.endsWith('.jsonl') || !stat.isFile()) return this.value;
-    const identity=[file,stat.dev,stat.ino,stat.birthtimeMs].join(':');
-    const replaced=this.identity!==identity||(stat.size===this.offset&&(this.mtimeMs!==stat.mtimeMs||this.ctimeMs!==stat.ctimeMs));
-    this.identity=identity;this.mtimeMs=stat.mtimeMs;this.ctimeMs=stat.ctimeMs;
-    if (replaced || stat.size < this.offset) { this.offset = 0; this.partial = ''; this.initialized = false; this.value = {}; }
-    if (stat.size === this.offset && this.initialized) return this.value;
-    const start = Math.max(this.offset, stat.size - MAX_TAIL), skipped = start > this.offset;
-    const handle = await fs.open(file, 'r');
+    const {handle,stat:current,reset,checkpoint} = await openRollout(file,this.checkpoint);
+    stat = current;
+    const offset = reset ? 0 : this.offset;
+    const start = Math.max(offset, stat.size - MAX_TAIL);
     let buffer;
-    try { buffer = Buffer.alloc(stat.size - start); await handle.read(buffer, 0, buffer.length, start); }
-    finally { await handle.close(); }
-    let text = (skipped ? '' : this.partial) + buffer.toString('utf8');
-    if (skipped) text = text.slice(text.indexOf('\n') + 1);
-    const lines = text.split('\n'); this.partial = lines.pop().slice(-MAX_TAIL);
-    this.offset = stat.size; this.initialized = true;
+    try {
+      if (!reset && stat.size === offset) return this.value;
+      buffer = Buffer.alloc(stat.size - start);
+      if (buffer.length && (await handle.read(buffer,0,buffer.length,start)).bytesRead !== buffer.length)
+        throw Error('Saved transcript changed during read.');
+    } finally { await handle.close(); }
+    if (reset || start > offset) {
+      this.value = {};
+      this.partial = Buffer.alloc(0);
+      this.skipping = start > offset;
+    }
+    if (this.skipping) {
+      const newline = buffer.indexOf(10);
+      this.skipping = newline < 0;
+      buffer = this.skipping ? Buffer.alloc(0) : buffer.subarray(newline + 1);
+    }
+    // Decode complete lines only. A notification can split a UTF-8 code point.
+    const bytes = Buffer.concat([this.partial,buffer]);
+    const end = bytes.lastIndexOf(10) + 1;
+    const lines = bytes.toString('utf8',0,end).split('\n');
+    this.skipping ||= bytes.length - end > MAX_TAIL;
+    this.partial = this.skipping ? Buffer.alloc(0) : Buffer.from(bytes.subarray(end));
+    this.checkpoint = checkpoint;
+    this.offset = stat.size;
     for (const line of lines) {
       let record; try { record = JSON.parse(line); } catch { continue; }
       const p = record.payload || {};

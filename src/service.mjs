@@ -633,6 +633,8 @@ export class BridgeService extends EventEmitter {
       turns: turns.data,
       reviewRequired: await this.reviewPresentation(id, turns.data?.[0]),
       historyView: history.historyView,
+      savedGeneration: history.savedGeneration,
+      savedVersion: history.savedVersion,
       items: entries.map((entry) =>
         entry.item
           ? { ...entry, item: this.publicItem(id, entry.item, entry.turnId) }
@@ -867,10 +869,7 @@ export class BridgeService extends EventEmitter {
       this.queue(thread.id),
       this.rpc.request('thread/goal/get', { threadId: thread.id })
     ]);
-    const history =
-      Number.isSafeInteger(previous.savedVersion) && previous.savedVersion <= timeline.version
-        ? timeline.updates(previous.savedVersion)
-        : timeline.page();
+    const history = timeline.since(previous);
     return {
       ...previous,
       ...history,

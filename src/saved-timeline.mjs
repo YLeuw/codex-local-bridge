@@ -1,4 +1,5 @@
-import fs from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { openRollout } from './rollout-file.mjs';
 import {HttpError} from './journal.mjs';
 import {describeCall,describeOutput,toolResults} from '../public/tool-format.js';
 import {ToolInvocations} from './tool-invocations.mjs';
@@ -11,6 +12,7 @@ const internalUser = /^\s*<(?:codex_internal_context|external_goal_objective|ext
 // them. Never retain reasoning records, model instructions or raw tool results.
 export class SavedTimeline {
   constructor(threadId, redact = text => text) {
+    this.generation = randomUUID();
     this.redact = redact;
     this.invocations=new ToolInvocations();
     this.projectedTools=new ProjectedToolHistory();
@@ -165,10 +167,18 @@ export class SavedTimeline {
     const timestamp = /"timestamp"\s*:\s*"([^"]+)"/.exec(header)?.[1];
     this.consume({type:'response_item',timestamp,payload:{type,call_id,name}},range);
   }
+  async openRanges(path) {
+    const { handle, reset } = await openRollout(path, this.checkpoint);
+    if (this.checkpoint && reset) {
+      await handle.close();
+      throw new HttpError(409, 'The saved transcript changed. Refresh the chat.');
+    }
+    return handle;
+  }
   async details(path,id) {
     const ranges = this.ranges.get(id);
     if (!ranges) throw new HttpError(404,'Tool call unavailable.');
-    const file = await fs.open(path,'r');
+    const file = await this.openRanges(path);
     const read = async (range,output,callId=ranges.callId,filter) => {
       if (!range) return null;
       if (range.length > 16*1024*1024) return 'This individual tool record is over 16 MB. Open it in VS Code.';
@@ -205,7 +215,7 @@ export class SavedTimeline {
   async image(path,id,index) {
     const range=this.ranges.get(id)?.output;
     if(!range || range.length>32*1024*1024)throw new HttpError(404,'Image unavailable.');
-    const file=await fs.open(path,'r');
+    const file=await this.openRanges(path);
     let record;
     try {
       const buffer=Buffer.alloc(range.length);
@@ -233,7 +243,12 @@ export class SavedTimeline {
     // than a page of tools. Earlier pages still use their original cursor.
     const latestUser=!cursor && this.rows.findLast(r=>r.item.type==='userMessage');
     if(latestUser && !rows.includes(latestUser))rows.unshift(latestUser);
-    return {items:rows.reverse(),nextCursor:start ? 'saved:'+start : null,historyView:'saved',savedVersion:this.version};
+    return {items:rows.reverse(),nextCursor:start ? 'saved:'+start : null,historyView:'saved',savedVersion:this.version,savedGeneration:this.generation};
+  }
+  since(previous) {
+    if (previous.savedGeneration === this.generation && Number.isSafeInteger(previous.savedVersion) &&
+        previous.savedVersion >= 0 && previous.savedVersion <= this.version) return this.updates(previous.savedVersion);
+    return {...this.page(),partialItems:false};
   }
   updates(since){
     // A flush may contain more than one page. Send every changed public row,
