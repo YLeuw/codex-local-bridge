@@ -352,8 +352,13 @@ test(
       duplicate = await deviceRequest('/api/schedules', body);
     assert.deepEqual(duplicate, first);
     activeWorkspace = 'different-workspace';
+    const beforeEdit = await (await fetch(base + '/api/schedules', { headers })).json();
     await assert.rejects(
       deviceRequest(`/api/schedules/${first.scheduleId}/update`, {
+        // Older schedule lists omit revisions. Signed payloads cannot encode undefined.
+        ...(beforeEdit.data[0].revision === undefined
+          ? {}
+          : { expectedRevision: beforeEdit.data[0].revision }),
         ...body, requestId: crypto.randomUUID(), text: 'Replacement from another workspace'
       }),
       {status:409, code:'account_changed'}
