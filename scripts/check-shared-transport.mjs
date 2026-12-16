@@ -61,7 +61,16 @@ provider.on('request', async (req, res) => {
           role: 'assistant',
           content: [{ type: 'output_text', text: 'Synthetic reply', annotations: [] }]
         };
-  send('response.output_item.added', { output_index: 0, item });
+  send('response.output_item.added', {
+    output_index: 0,
+    item: n === 1 ? { ...item, input: '' } : { ...item, content: [] }
+  });
+  if (n === 1)
+    send('response.custom_tool_call_input.delta', {
+      output_index: 0,
+      item_id: item.id,
+      delta: item.input
+    });
   send('response.output_item.done', { output_index: 0, item });
   send('response.completed', { response: { id, status: 'completed', output: [item] } });
   res.end();
@@ -236,7 +245,7 @@ async function probe() {
     cwd,
     modelProvider: 'fixture',
     sandbox: 'read-only',
-    approvalPolicy: 'on-request'
+    approvalPolicy: 'untrusted'
   });
   const threadId = thread.id;
   const resume = async (client) => {
@@ -261,9 +270,17 @@ async function probe() {
   release.resolve();
   phase = 'approval';
   const approval = await b.take(
-    (f) => f.method === 'item/fileChange/requestApproval' && f.params.threadId === threadId,
+    (f) =>
+      (f.method === 'item/fileChange/requestApproval' && f.params.threadId === threadId) ||
+      (f.method === 'turn/completed' && f.params.turn.id === turn.id),
     'file approval'
   );
+  if (approval.method === 'turn/completed') {
+    const kinds = new Set(approval.params.turn.items.map((i) => i.type));
+    for (const kind of ['fileChange', 'agentMessage', 'userMessage', 'commandExecution'])
+      if (kinds.has(kind)) report('completed with ' + kind);
+    throw Error('completed before approval');
+  }
   check(approval.params.turnId === turn.id, 'wrong approval turn');
   b.send({ id: approval.id, result: { decision: 'decline' } });
   const done = await a.take(
@@ -309,8 +326,4 @@ try {
   for (const client of clients) client.close();
   provider.closeAllConnections();
   provider.close();
-  setTimeout(
-    () => report('pending resources ' + process.getActiveResourcesInfo().join(',')),
-    2500
-  ).unref();
 }
