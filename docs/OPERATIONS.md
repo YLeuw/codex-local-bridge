@@ -269,6 +269,19 @@ The reader tests use synthetic histories. A retained full backup can predate the
 
 Live log rotation also needs an atomic switch between verified generations. Keep the old generation readable until recovery from interruption on both sides of that switch has been demonstrated. Exporting segments alone does not lift the live device audit limit.
 
+### Prepare a new signing key offline
+
+Use this only for a planned change with a trusted old key. Keep the original backup, its separately saved manifest SHA-256 and its public key. Use a fresh protected manual backup from this Windows account. The output needs room for a second copy. This command leaves the running installation unchanged.
+
+```powershell
+node scripts/state-maintenance.mjs rotate-backup --backup $source --trusted-key $oldKey --manifest-sha256 $retainedHash --destination $newFolder
+node scripts/state-maintenance.mjs verify --backup "$newFolder/snapshot" --trusted-key "$newFolder/public-key.pem" --checkpoint-backup $source
+```
+
+Choose a new private folder outside the source. Save the returned manifest hash and new public key independently after verification. A successful operation publishes `snapshot` by renaming a verified staging directory. If interrupted before publication, leave `snapshot.partial` unused and retry with the original backup in another new folder. If interrupted after publication, verify the existing snapshot against the original before deciding whether to keep it. Never combine files from two attempts.
+
+Restore into a new directory using the current reader and the original checkpoint. The restore review guard remains active. Writers predating handover support cannot read these signatures. Keep the old generation available for those readers. Avoid activating two copies or rolling back over new deliveries or revocations.
+
 ### Check disk space before backup or restore
 
 The Windows Health view estimates the next backup from the current source files, excluding existing backups and diagnostics. It warns when free space is below that size or below twice that size. The estimate excludes new encryption and filesystem overhead. A partial scan cannot establish that enough space is available. If space is low, free unrelated storage or move verified backup copies to private storage. Keep receipt history and referenced uploads intact.

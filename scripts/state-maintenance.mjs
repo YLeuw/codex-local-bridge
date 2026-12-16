@@ -13,6 +13,7 @@ try {
     if (
       ![
         '--runtime',
+        ...(action === 'rotate-backup' ? ['--manifest-sha256'] : []),
         '--backup',
         '--trusted-key',
         '--destination',
@@ -39,7 +40,21 @@ try {
     }
   };
 
-  if (action === 'archive') {
+  if (action === 'rotate-backup') {
+    const required = ['--backup', '--trusted-key', '--destination', '--manifest-sha256'];
+    if (required.some((name) => !options[name]) || Object.keys(options).length !== required.length)
+      throw Error(
+        'Use rotate-backup with --backup, --trusted-key, --manifest-sha256 and --destination.'
+      );
+    const { rotateBackup } = await import('../src/rotate-backup.mjs');
+    const result = await rotateBackup(
+      options['--backup'],
+      options['--destination'],
+      await fs.readFile(options['--trusted-key']),
+      { manifestHash: options['--manifest-sha256'] }
+    );
+    console.log(JSON.stringify(result));
+  } else if (action === 'archive') {
     const kind = options['--schedule-checkpoint'] ? 'schedule' : 'device';
     const input = '--' + kind + '-checkpoint',
       head = '--' + kind + '-head';
@@ -140,6 +155,8 @@ try {
       'Usage: state-maintenance.mjs archive --trusted-key <public-key.pem> --destination <archive> (--schedule-checkpoint <file> [--schedule-head <hash>] or --device-checkpoint <file> [--device-head <hash>]), backup|compact --runtime <directory>, or verify|restore --backup <directory> --trusted-key <public-key.pem> [--destination <new-runtime-directory>] [--checkpoint-backup <directory>] [--schedule-checkpoint <file-or-directory> [--schedule-head <hash>]] [--device-checkpoint <file-or-directory> [--device-head <hash>]].'
     );
 } catch (error) {
-  console.error(error.message);
+  console.error(
+    error instanceof SyntaxError ? 'Cannot parse maintenance input or saved state.' : error.message
+  );
   process.exitCode = 1;
 }
