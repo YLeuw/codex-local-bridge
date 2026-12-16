@@ -30,11 +30,21 @@ export function installLiveSocket(server,{validate,authorized,clients,threadStre
     const budget=new RequestBudget();
     const handshakeDeadline=setTimeout(()=>{if(channel&&!channel.ready)ws.close(1008,'Handshake timeout');},5000);
     handshakeDeadline.unref();
+    let pendingRefresh;
     const send = frame => {
       if (ws.readyState !== WebSocket.OPEN) return;
       if (ws.bufferedAmount > 4*1024*1024) { ws.terminate(); return; }
       if(channel){
-        if(channel.ready)channel.seal(frame).then(data=>{
+        if(!channel.ready)return;
+        // Plain list invalidations carry no state. Keep every ownership hint,
+        // receipt and transcript change, even if it has the same method name.
+        const event=frame.event;
+        const refresh=event?.method==='bridge/threadsChanged' &&
+          event.params && Object.keys(event.params).length===0;
+        if(refresh && pendingRefresh)return;
+        pendingRefresh=refresh ? frame : null;
+        channel.seal(frame,{reply:frame.id!==undefined}).then(data=>{
+          if(pendingRefresh===frame)pendingRefresh=null;
           if(ws.readyState!==WebSocket.OPEN)return;
           // Encryption is asynchronous: earlier writes can fill the socket
           // after admission. Allow one large frame, then force resynchronization.

@@ -48,7 +48,17 @@ function deserialize(bytes){
 // The authenticated WSS handshake supplies peer authentication. No channel
 // keys are written to storage or reused after reconnecting.
 export class SecureChannel {
-  constructor(role){this.role=role;this.sent=0;this.received=0;this.pendingFrames=0;this.pendingBytes=0;this.sending=Promise.resolve();this.receiving=Promise.resolve();}
+  constructor(role){
+    this.role=role;
+    this.sent=0;
+    this.received=0;
+    this.pendingFrames=0;
+    this.pendingBytes=0;
+    this.replies=[];
+    this.ordered=[];
+    this.sending=Promise.resolve();
+    this.receiving=Promise.resolve();
+  }
   async prepare(){
     this.pair=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},false,['deriveBits']);
     this.public=new Uint8Array(await crypto.subtle.exportKey('raw',this.pair.publicKey));
@@ -77,7 +87,7 @@ export class SecureChannel {
     if(value.kind!==2)throw Error('Server key required');
     await this.derive(value);return null;
   }
-  seal(frame){
+  seal(frame,{reply=false}={}){
     // Include active encryption and waiting plaintext, before socket buffering.
     // Snapshot once: a caller cannot grow or replace admitted content later.
     if(!this.ready || this.pendingFrames>=64)return Promise.reject(Error('Channel admission unavailable'));
@@ -86,14 +96,33 @@ export class SecureChannel {
     // Serialization can invoke getters/toJSON that enqueue more work.
     if(this.pendingFrames>=64 || bytes.length>32*1024*1024-this.pendingBytes)return Promise.reject(Error('Channel admission limit'));
     this.pendingFrames++;this.pendingBytes+=bytes.length;
-    const operation=this.sending.then(async()=>{
-      if(!this.ready || this.sent>=0xffffffff)throw Error('Channel unavailable');
-      const sequence=++this.sent,iv=nonce(sequence);
-      const additionalData=utf8.encode(encryptedProtocol+'|'+this.role+'|'+sequence);
-      const ciphertext=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData,tagLength:128},this.outbound,bytes));
-      return record(3,ciphertext,null,sequence);
-    }).finally(()=>{this.pendingFrames--;this.pendingBytes-=bytes.length;});
-    this.sending=operation.catch(()=>{});return operation;
+    return new Promise((resolve,reject)=>{
+      const lane=this.role==='server' && reply ? this.replies : this.ordered;
+      lane.push({bytes,resolve,reject});
+      if(this.pendingFrames===1)this.sending=this.#drain();
+    });
+  }
+  async #drain(){
+    // Choose before allocating a sequence. Ciphertext always leaves in nonce
+    // order, and a continuous stream of replies cannot starve the transcript.
+    let consecutive=0;
+    while(this.pendingFrames){
+      const reply=this.replies.length>0 && (consecutive<4 || !this.ordered.length);
+      const {bytes,resolve,reject}=(reply ? this.replies : this.ordered).shift();
+      consecutive=reply ? consecutive+1 : 0;
+      try {
+        if(!this.ready || this.sent>=0xffffffff)throw Error('Channel unavailable');
+        const sequence=++this.sent,iv=nonce(sequence);
+        const additionalData=utf8.encode(encryptedProtocol+'|'+this.role+'|'+sequence);
+        const ciphertext=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData,tagLength:128},this.outbound,bytes));
+        resolve(record(3,ciphertext,null,sequence));
+      } catch(error) {
+        reject(error);
+      } finally {
+        this.pendingFrames--;
+        this.pendingBytes-=bytes.length;
+      }
+    }
   }
   open(raw){
     const operation=this.receiving.then(async()=>{

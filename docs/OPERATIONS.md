@@ -4,6 +4,27 @@ Use this guide to diagnose a local installation, update it safely, manage its da
 
 ## Connection pressure during heavy output
 
+The PC sends completed replies and live events over one encrypted connection. It finishes the active encryption, then prefers replies. After four replies it serves one waiting event. Each group stays in order. The server assigns the encryption sequence after selecting the next record. This changes presentation order only. The client submits actions in their original order.
+
+Transcript updates, ownership changes and receipt notifications stay ordered. Consecutive empty chat-list refresh hints can share one pending notification. The next refresh reads current state. A hint carrying a specific chat status always gets its own record. Under overload the connection can still close, so check delivery receipts after reconnecting.
+
+### Measuring reply delay
+
+Run `node scripts/live-reply-benchmark.mjs` after installing dependencies. The script starts temporary loopback listeners and uses synthetic Queue and Stop handlers. Each run sends 200 pairs across four encrypted sockets, one socket at a time. Each pair triggers 40 tool updates of 16 KiB each. It checks all 8,000 updates for order and content, checks action order and measures time from preparing each pair to reading each decrypted reply. No editor or account is required.
+
+Three alternating local runs per version on Windows with Node 26.12.1 gave these medians of per-run percentiles in milliseconds. To reproduce the baseline, copy the same script into a checkout of `f5bae90` with its dependencies installed.
+
+| Action and build | p50 | p95 | p99 |
+|---|---:|---:|---:|
+| Queue, baseline | 7.59 | 10.92 | 13.73 |
+| Queue, reply priority | 1.65 | 2.70 | 3.94 |
+| Stop, baseline | 7.67 | 10.99 | 13.86 |
+| Stop, reply priority | 1.77 | 3.07 | 4.26 |
+
+All six runs preserved event continuity. The median number of tool updates ahead of either reply fell from 40 to one. Sampled peak process RSS ranged from 95.2 to 95.9 MB on the baseline and 95.2 to 96.8 MB with priority. Sampling after bursts and completed pairs can miss short peaks. Both peers share the process. This experiment excludes phone rendering, network transit, TLS termination and real Codex execution. Use the ordering assertions in `test/live-reply-priority.test.mjs` for regression checks rather than a machine-specific latency threshold.
+
+### Overload recovery
+
 An overloaded phone connection can close and reconnect to refresh its view. Closing that connection does not stop local Codex work. An uncertain control is not automatically repeated; reconcile its original receipt before deciding whether to send another action.
 
 Encrypted channels admit at most 64 outstanding encryptions and 32 MiB of serialized plaintext, including the active encryption. A supported 16 MiB image still fits. These limits do not describe total process memory: serialization, ciphertext and socket buffers have separate lifetimes. The phone server also checks socket pressure immediately before writing encrypted output, allowing one large record before closing an overloaded connection.
