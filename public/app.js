@@ -1140,8 +1140,13 @@ function startFallback() {
   source.onmessage = ({data}) => {
     if (source !== fallback) return;
     const event = JSON.parse(data);
-    if (event.method==='bridge/streamConnected' && event.params?.threadId===state.threadId) {
+    // A snapshot-first stream also proves that the selected chat is available.
+    // Refresh missed receipts once per connection, never once per snapshot.
+    const confirmed = event.method==='bridge/streamConnected' ||
+      (event.method==='bridge/threadSnapshot' && state.threadId && event.params?.detail);
+    if (source.confirmationTimer != null && confirmed && event.params?.threadId===state.threadId) {
       clearTimeout(source.confirmationTimer);
+      source.confirmationTimer = null;
       connectedTransport();
       refreshStopReceipts(state.threadId);
       refreshVisibleThreads().catch(() => {});

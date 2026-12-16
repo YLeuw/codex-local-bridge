@@ -164,6 +164,27 @@ test('a silent fallback expires once and keeps the previous retry budget', async
   assert.equal(f.requests.length, 0);
 });
 
+test('a snapshot-first stream restores receipts once and ignores unrelated confirmations', () => {
+  const f = fixture([], true);
+  const c = f.context;
+  const reads = [];
+  Object.assign(c, {
+    socket: null, receiveEvent() {}, refreshStopReceipts(id) { reads.push(id); },
+    async refreshVisibleThreads() {}, async refreshSchedules() {}, refreshAttention() {}
+  });
+  c.startFallback();
+  const snapshot = threadId => c.fallback.onmessage({ data: JSON.stringify({
+    method:'bridge/threadSnapshot', params:{ threadId, detail:{} }
+  }) });
+  snapshot('other-chat');
+  assert.deepEqual(reads, []);
+  assert.equal(f.timers.size, 1);
+  snapshot(c.state.threadId);
+  snapshot(c.state.threadId);
+  assert.deepEqual(reads, [c.state.threadId]);
+  assert.equal(f.timers.size, 0);
+});
+
 test('fallback waits for the server stream confirmation before resetting backoff', () => {
   const { context: c } = fixture([], true);
   Object.assign(c, {
