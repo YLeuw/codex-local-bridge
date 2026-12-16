@@ -91,7 +91,9 @@ These controls require updated web-server code to be loaded on the next normal l
 
 New schedules require Codex to confirm both the ChatGPT user and the workspace. If either identifier is unavailable, try signing in again or send directly. Editing the time or text keeps the original account binding. Windows may open the editor to prepare a due job. Before sending, the Bridge reads the account again, even after a restart. A mismatch prevents delivery and leaves the failed entry visible for review. Check the original chat before rescheduling.
 
-Schedules saved before this check was introduced have no recorded account binding. Review them before switching accounts. To bind a pending legacy entry, sign in to the intended workspace, open the schedule and save an edit. Editing requires a connected backend. You can still cancel a pending schedule with Codex offline.
+Older schedules without a saved account appear under **Schedules** as **On hold**. They keep their text and original time. They won't open VS Code or send a message until you review them. Other schedules run as usual.
+
+Sign in to the intended Codex workspace on the PC. Select **Review schedule** and check the message, Queue or Steer, and the time. For a missed time choose **Now** or pick a future time. Select **Schedule with current account** to save. You can also cancel a pending schedule with Codex offline.
 
 The scheduler offers **Now**, **Usage Reset**, and a custom date and time. The reset shortcut uses the next reported usage-window reset; if multiple limits are exhausted, it waits until all exhausted limits reset. If usage is unavailable, choose a custom time. New and edited schedules are limited to one calendar month ahead in the displayed time zone. Existing saved schedules are retained.
 

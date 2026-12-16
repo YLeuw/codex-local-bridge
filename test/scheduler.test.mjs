@@ -183,6 +183,46 @@ test('backend reconnection rechecks editor preparation and shutdown skips remain
   assert.equal(starts,before);assert.equal(f.calls.length,1);
 });
 
+test('a legacy job cannot wake the editor or deliver until reviewed, even after restart', async t => {
+  const f = fixture(t), prepared = [];
+  const legacy = f.scheduler.create(message());
+  const before = fs.readFileSync(f.file);
+  f.advance(61000);
+  const scheduler = new MessageScheduler({
+    ...f.config, requireOwner: true, prepare: async job => prepared.push(job.id)
+  });
+  scheduler.start();
+  t.after(() => scheduler.stop());
+  assert.equal(scheduler.timer, undefined);
+  await scheduler.tick();
+  assert.deepEqual(prepared, []);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(fs.readFileSync(f.file), before);
+  assert.equal(scheduler.reviewCount(), 1);
+  const [row] = scheduler.list();
+  assert.equal(row.needsAccountReview, true);
+  assert.equal(row.waitingForEditor || row.waitingForPc, false);
+  await scheduler.updateVerified(legacy.id, message({ timing:'now', expectedRevision:row.revision }), undefined, editAccount(), () => {});
+  assert.equal(scheduler.reviewCount(), 0);
+  await scheduler.tick();
+  assert.deepEqual(prepared, [legacy.id]);
+  assert.deepEqual(f.calls.map(job => job.id), [legacy.id]);
+  assert.equal(f.calls[0].text, legacy.text);
+});
+
+test('held Steer survives its grace period without delaying a bound queue or preventing cancellation', async t => {
+  const f = fixture(t);
+  const legacy = f.scheduler.create(message({mode:'steer'}));
+  const bound = f.scheduler.create(message(), undefined, 'd'.repeat(64));
+  f.advance(125000);
+  const scheduler = new MessageScheduler({...f.config, requireOwner:true});
+  await scheduler.tick();
+  assert.deepEqual(f.calls.map(job => job.id), [bound.id]);
+  assert.equal(scheduler.get(legacy.id).status, 'scheduled');
+  assert.equal(scheduler.cancel(legacy.id).status, 'cancelled');
+  assert.equal(scheduler.reviewCount(), 0);
+});
+
 function editAccount() {
   const owners = new DeliveryOwners();
   const rpc = {

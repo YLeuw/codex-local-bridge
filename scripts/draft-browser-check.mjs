@@ -49,7 +49,9 @@ try{
       if(frame.path==='/api/schedules/audit')return send({id:frame.id,result:auditStore.export()});
       if(frame.path==='/api/usage')return send({id:frame.id,result:{windows:usageAvailable?[{remainingPercent:0,resetsAt:reset}]:[]}});
       if(frame.path==='/api/schedules'&&frame.body){scheduled.push(frame.body);return send({id:frame.id,result:{status:'scheduled'}});}
-      if(frame.path.startsWith('/api/schedules'))return send({id:frame.id,result:{data:scheduleRows()}});
+      if(frame.path.startsWith('/api/schedules'))return send({id:frame.id,result:{
+        data:scheduleRows(), reviewCount:scheduled.filter(job=>job.needsAccountReview).length
+      }});
       if(frame.path==='/api/threads/fixture/draft'){
         if(frame.body){
           draftWrites.push(frame.body);
@@ -147,6 +149,17 @@ try{
   assert.equal(verifyScheduleAudit(exported,auditStore.publicKey).head.sequence,1);
   assert.equal(JSON.stringify(exported).includes('Synthetic private prompt'),false);
   await page.locator('#close-schedules').click();
+  scheduled.push({...scheduled[0],needsAccountReview:true,text:'Review this older message'});
+  await page.locator('#all-schedules').click();
+  await page.getByRole('button',{name:'Review schedule',exact:true}).click();
+  assert.equal(await page.locator('#all-schedules').textContent(),'Schedules · 1 on hold');
+  assert.equal(await page.locator('#schedule-message').inputValue(),'Review this older message');
+  assert.match(await page.locator('#schedule-zone').textContent(),/account and workspace/);
+  assert.equal(await page.locator('#save-schedule').textContent(),'Schedule with current account');
+  await page.locator('#cancel-schedule-dialog').click();
+  assert.equal(scheduled.length,2);
+  scheduled.pop();
+  console.log('PASS Held schedule opens with the original text and an explicit account choice without sending.');
   await page.locator('#threads button').first().click();
   console.log('PASS Schedule audit downloads verified signed revisions through the existing encrypted socket without prompt text or signing keys.');
   console.log('PASS Schedule shortcuts use live credits reset + 60 seconds, submit Now through the encrypted socket, retain Custom and reject dates beyond one month.');
