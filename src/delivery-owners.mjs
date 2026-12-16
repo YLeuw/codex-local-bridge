@@ -94,7 +94,7 @@ export class DeliveryOwners {
     if (durable && !original)
       throw new HttpError(
         409,
-        'Codex cannot confirm a stable account and workspace for scheduling. Send directly or try again after sign-in.',
+        'Codex cannot confirm the account and workspace. Check the sign-in on your PC and try again.',
         'schedule_owner_unavailable'
       );
     return async (dispatch) => {

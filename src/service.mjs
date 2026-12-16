@@ -947,6 +947,9 @@ export class BridgeService extends EventEmitter {
         id: q.id,
         clientUserMessageId: q.clientUserMessageId,
         controls: q.controls,
+        ...(q.source !== 'editor' && this.queues.needsAccountReview(id, q.id)
+          ? { needsAccountReview: true }
+          : {}),
         ...(q.source ? { source: q.source } : {}),
         input: this.publicItem(id, { id: q.id, type: 'userMessage', content: q.input }).content,
         ...(q.source === 'editor'
@@ -1405,8 +1408,12 @@ export class BridgeService extends EventEmitter {
           'The chat connection changed. Refresh before retrying.',
           'owner_changed'
         );
+      const manualReview = !known.size && ['start', 'steer'].includes(body.action);
       const guard = this.rpc.beginDelivery
-        ? await this.rpc.beginDelivery(id, { expectedOwner: known.values().next().value })
+        ? await this.rpc.beginDelivery(id, {
+            expectedOwner: known.values().next().value,
+            durable: manualReview
+          })
         : (operation) => operation();
       return (operation) => guard(() => dispatch(operation));
     };
@@ -1462,6 +1469,15 @@ export class BridgeService extends EventEmitter {
       params = { threadId: id, queuedSubmissionId };
     return this.withQueue(id, async () => {
       const guarded = await authorize([queuedSubmissionId]);
+      const review = this.queues.needsAccountReview(id, queuedSubmissionId);
+      const checkReviewedInput = (submission) => {
+        if (review && body.queueRevision !== inputRevision(submission.input))
+          throw new HttpError(
+            409,
+            'Review the latest queued message before sending.',
+            'queue_revision_conflict'
+          );
+      };
       const hold = queueRowHash(id, queuedSubmissionId);
       const submit = (operation) =>
         guarded(() => {
@@ -1491,6 +1507,7 @@ export class BridgeService extends EventEmitter {
         );
       } else if (body.action === 'start') {
         await this.attach(id);
+        if (review) checkReviewedInput(await this.findQueued(id, queuedSubmissionId));
         await submit(() => this.rpc.request('thread/queue/start', params));
         this.waitingQueues.add(id);
         this.resumeQueue(id);
@@ -1498,6 +1515,7 @@ export class BridgeService extends EventEmitter {
         const expectedTurnId = checkId(body.expectedTurnId);
         await this.attach(id);
         const submission = await this.findQueued(id, queuedSubmissionId);
+        checkReviewedInput(submission);
         // Use the same client message identity that Codex records on delivery.
         // A rejected steer leaves the user's pending instruction intact.
         await submit(() =>

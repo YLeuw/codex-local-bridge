@@ -149,8 +149,15 @@ export class QueueLifecycle extends EventEmitter {
     this.queueOwners.set(id, rows);
   }
 
+  /** @param {string} id @param {string} queuedId */
+  needsAccountReview(id, queuedId) {
+    return Boolean(this.rpc.beginDelivery && !this.queueOwners.get(id)?.has(queuedId));
+  }
+
   /** @param {string} id @param {string} queuedId @param {()=>boolean} current */
   async startHead(id, queuedId, current) {
+    if (this.needsAccountReview(id, queuedId))
+      throw Error('Check the Codex account and queued message before choosing Send now.');
     if (this.automaticHolds.has(queueRowHash(id, queuedId)))
       throw Error(
         'A manual delivery may already have reached Codex. Check the original chat before resending.'
@@ -195,6 +202,11 @@ export class QueueLifecycle extends EventEmitter {
         this.waitingQueues.delete(id);
         this.acceptedQueueThreads.delete(id);
         this.nativeFallbackThreads.delete(id);
+        this.cancelQueueDeadline(id);
+        return;
+      }
+      // Another row's receipt cannot authorize the head, even on a failed native queue.
+      if (this.needsAccountReview(id, data[0].id)) {
         this.cancelQueueDeadline(id);
         return;
       }
