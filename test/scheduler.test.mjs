@@ -135,6 +135,39 @@ test('an image-only schedule requires valid distinct upload IDs and cannot silen
   assert.throws(() => f.scheduler.create(message({text:' '.repeat(50001),attachments:[id]})),{status:400});
 });
 
+test('a reordered Queue batch keeps its Continue deadlines, media and identities across offline startup', async t => {
+  const f = fixture(t);
+  const image = '12345678-1000-4000-8000-123456789abc';
+  const local = minute => '2026-12-03T11:0' + minute;
+  const jobs = ['Follow-up A', 'Continue', 'Follow-up B', 'Continue', 'Last'].map((text,index) =>
+    f.scheduler.create(message({
+      text, dueLocal:local(index+1), ...(index===2 ? {attachments:[image]} : {})
+    }))
+  );
+  // Order comes from the user's saved deadlines, independent of message wording.
+  const order = [1,3,2,0,4];
+  for (const [position,index] of order.entries()) {
+    const job = jobs[index];
+    f.scheduler.update(job.id,message({text:job.text,dueLocal:local(position+1)}));
+  }
+  f.scheduler.cancel(jobs[4].id);
+  f.advance(24*60*60*1000);
+  const expected = order.slice(0,4).map(index => jobs[index].id);
+  const prepared = [];
+  const config = {...f.config,prepare:async job=>{ prepared.push(job.id); }};
+  const recovered = new MessageScheduler(config);
+  assert.deepEqual(recovered.list().filter(job=>job.status==='scheduled').map(job=>job.id),expected);
+  await Promise.all([recovered.tick(),recovered.tick()]);
+  await new MessageScheduler(config).tick();
+  assert.deepEqual(prepared,expected);
+  assert.deepEqual(f.calls.map(job=>job.id),expected);
+  assert.deepEqual(f.calls.map(job=>job.text),['Continue','Continue','Follow-up B','Follow-up A']);
+  assert.deepEqual(f.calls[2].attachments,[image]);
+  assert.ok(f.calls.every(job=>job.mode==='queue'));
+  assert.deepEqual([...f.journal.entries.keys()],expected.map(deliveryId));
+  assert.equal(recovered.get(jobs[4].id).status,'cancelled');
+});
+
 test('Now is persisted as immediately due and dispatches once through the normal journal',async t=>{
   const f=fixture(t),job=f.scheduler.create(message({timing:'now',dueLocal:''}));
   assert.equal(Date.parse(job.dueAt),START);await f.scheduler.tick();await f.scheduler.tick();
