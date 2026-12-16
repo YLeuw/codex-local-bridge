@@ -92,6 +92,8 @@ The internal HTTP and WebSocket interfaces support this application and are not 
 
 ## State and recovery
 
+Each watched saved transcript uses a directory watch filtered to its filename and a second watch filtered to renames of that directory. The second handle lets the observer follow directory recreation. After an unexpected handle loss the parent stream reports stale state and retries registration with a delay. A failed passive refresh stays passive. Child observers wait for another event or reconnect when a handle is unavailable. The final unsubscribe releases both handles and any delayed retry.
+
 Saved transcript readers validate the opened file against the original directory entry and refuse redirected paths. They restart projection on replacement, shrinkage, same-size timestamp changes or a changed append boundary. A digest covers up to 512 bytes before the previous offset. This detects common truncate-and-regrow changes without periodically rescanning history. It cannot detect every in-place edit to an earlier byte.
 
 The saved timeline has an opaque generation because a new file can reuse row numbers and version counters. The browser discards old rows and outstanding older-page results on a generation change. The activity reader waits for a complete UTF-8 line before publishing a status. Native ownership and delivery still use the editor connection.

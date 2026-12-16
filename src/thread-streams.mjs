@@ -69,12 +69,13 @@ export class RolloutActivity {
 // A shared backend already pushes deltas. A separately owned chat needs
 // filesystem notifications to learn when its saved transcript changes.
 export class ThreadStreams {
-  constructor({read, readSaved, readQueue, revision, interval = 35, reconcileMs = 12000, retryOnError=true, watchDirectory=false, includeActivity=true, clock}) {
+  constructor({read, readSaved, readQueue, revision, interval = 35, reconcileMs = 12000, retryOnError=true, includeActivity=true, clock, watch=watchFile}) {
+    this.watch = watch;
     this.read = read; this.readSaved = readSaved; this.readQueue = readQueue;
     this.revision = revision;
     this.debounceMs = interval;
     this.retryMs = reconcileMs;
-    Object.assign(this,{retryOnError,watchDirectory,includeActivity});
+    Object.assign(this,{retryOnError,includeActivity});
     this.watches = new Map();
     this.metrics = new LiveMetrics(this.watches,clock);
   }
@@ -136,23 +137,70 @@ export class ThreadStreams {
       this.invalidate(w.id,0);
     }
   }
+  releaseWatch(w, key) {
+    const handle = w[key];
+    w[key] = null;
+    handle?.close();
+  }
+  stale(w) {
+    for (const send of w.listeners) send({method:'bridge/streamError',params:{
+      threadId:w.id,error:'Chat updates are reconnecting.'
+    }});
+  }
+  retryBinding(w) {
+    if (!this.retryOnError || w.bindRetry || !w.listeners.size || !w.file) return;
+    // Permission loss should retry the handle, not poll the transcript.
+    w.bindRetry = setTimeout(() => {
+      w.bindRetry = null;
+      if (!w.listeners.size || !w.file) return;
+      try {
+        this.observe(w,w.file);
+        this.invalidate(w.id,0);
+      } catch {
+        this.retryBinding(w);
+      }
+    },this.retryMs);
+    w.bindRetry.unref();
+  }
   observe(w, file) {
-    if (file === w.file && w.watcher) return;
-    w.watcher?.close(); w.watcher = null; w.file = file;
+    if (file !== w.file) {
+      clearTimeout(w.bindRetry);
+      w.bindRetry = null;
+      this.releaseWatch(w,'watcher');
+      this.releaseWatch(w,'parentWatcher');
+      w.file = file;
+    }
     if (!file) return;
-    const lost = () => {
-      w.watcher?.close(); w.watcher = null;
-      if(this.retryOnError)this.invalidate(w.id,this.retryMs);
-      else for(const send of w.listeners)send({method:'bridge/streamError',params:{threadId:w.id}});
+    const directory = path.dirname(file);
+    const bind = (key,target,changed) => {
+      if (w[key]) return;
+      const handle = this.watch(target,{persistent:false},(event,name) => {
+        if (w[key] === handle) changed(event,name);
+      });
+      w[key] = handle;
+      const lost = () => {
+        if (w[key] !== handle) return;
+        this.releaseWatch(w,key);
+        this.stale(w);
+        this.retryBinding(w);
+      };
+      handle.on('error',lost);
+      handle.on('close',lost);
+      // Reconcile the gap between the first snapshot and watch registration.
+      if (w.busy) w.dirty = true;
     };
-    w.watcher = watchFile(this.watchDirectory?path.dirname(file):file, {persistent:false}, (event,name) => {
-      if(this.watchDirectory){if(name==null||String(name)===path.basename(file))this.invalidate(w.id);return;}
-      if (event === 'rename') lost();
-      else this.invalidate(w.id);
+    // Keep this binding while the inner directory is missing. A notification
+    // from a retired handle must never close its replacement.
+    bind('parentWatcher',path.dirname(directory),(event,name) => {
+      if (event !== 'rename' || (name != null && String(name) !== path.basename(directory))) return;
+      this.releaseWatch(w,'watcher');
+      this.invalidate(w.id);
     });
-    w.watcher.on('error',lost);
-    // Catch writes between the first history read and watcher registration.
-    w.dirty = true;
+    bind('watcher',directory,(_event,name) => {
+      if (name == null || String(name) === path.basename(file)) this.invalidate(w.id);
+    });
+    clearTimeout(w.bindRetry);
+    w.bindRetry = null;
   }
   async tick(w) {
     if (!w.listeners.size || w.busy) return;
@@ -171,7 +219,10 @@ export class ThreadStreams {
         this.observe(w,file);
         if (this.includeActivity&&file&&!detail.controlled) detail.observed = {...await w.activity.read(file, await fs.stat(file))};
         if (!detail.controlled && !w.watcher) retry = true;
-      } catch { retry = true; }
+      } catch {
+        retry = true;
+        if (file && (!w.watcher || !w.parentWatcher)) this.retryBinding(w);
+      }
       if(retry&&!this.retryOnError)detail.childState='stale';
       if (w.queueUpdate?.revision > revision) {
         detail.queue = w.queueUpdate.queue;
@@ -191,19 +242,25 @@ export class ThreadStreams {
         w.latest={...event,params:{...event.params,detail:{...detail,items:head,partialItems:false}}};
       }else w.latest = event;
       for (const send of w.listeners) send(event);
+      if (retry && file && this.retryOnError) this.stale(w);
     } catch {
-      w.initial = true; retry = true;
+      // A failed passive read does not grant permission to reconnect a writer.
+      w.initial = !w.latest; retry = true;
       this.metrics.start(w);
       this.metrics.queue(w,null);
-      for (const send of w.listeners) send({method:'bridge/streamError',params:{threadId:w.id,error:'Chat updates are reconnecting.'}});
+      this.stale(w);
     } finally {
       w.busy = false;
-      if (w.listeners.size && (w.dirty || (retry&&this.retryOnError))) this.invalidate(w.id,w.dirty ? this.debounceMs : this.retryMs);
+      if (w.listeners.size && (w.dirty || (retry && this.retryOnError && !w.bindRetry))) this.invalidate(w.id,w.dirty ? this.debounceMs : this.retryMs);
       w.dirty = false;
     }
   }
   dispose(w) {
-    clearTimeout(w.timer); w.timer=null; w.watcher?.close(); w.watcher=null; w.listeners.clear(); this.watches.delete(w.id);
+    clearTimeout(w.timer); w.timer=null;
+    clearTimeout(w.bindRetry); w.bindRetry=null;
+    this.releaseWatch(w,'watcher');
+    this.releaseWatch(w,'parentWatcher');
+    w.listeners.clear(); this.watches.delete(w.id);
   }
   stop() { for (const w of this.watches.values()) this.dispose(w); }
 }

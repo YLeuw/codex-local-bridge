@@ -24,7 +24,6 @@ export class ChildStreams {
       revision,
       interval,
       retryOnError: false,
-      watchDirectory: true,
       includeActivity: false,
       read: (id) => reader.read(id, this.children.watches.get(id)?.latest?.params.detail),
       readSaved: (previous) => reader.saved(previous)
