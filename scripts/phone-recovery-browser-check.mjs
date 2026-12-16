@@ -13,7 +13,8 @@ try {
   const { assets, assetContents, buildId } = await import('../src/assets.mjs');
   browser = await webkit.launch();
   const origin = 'http://127.0.0.1:38919';
-  for (const disabled of [true, false]) {
+  for (const scenario of ['incompatible','upgrade','disabled','transient']) {
+    const disabled = scenario === 'disabled';
     const context = await browser.newContext({
       viewport: { width: 390, height: 844 }, deviceScaleFactor: 3,
       isMobile: true, hasTouch: true, serviceWorkers: 'block'
@@ -31,6 +32,9 @@ try {
           assert.equal(url.pathname, '/api/status', 'Only status may use HTTP in this fixture');
           assert.equal(route.request().method(), 'GET', 'No mutations permitted');
           statuses++;
+          if (scenario === 'upgrade') return route.fulfill({status:426,body:'Upgrade required'});
+          if (scenario === 'incompatible' || statuses === 6)
+            return route.fulfill({json:{liveProtocol:'future-version',workspaces:[],buildId}});
           if (disabled || statuses === 1 || statuses === 3 || statuses === 4) return route.fulfill({ status: 503, json: {
             code: disabled ? 'phone_access_disabled' : 'backend_reconnecting',
             error: disabled ? 'Phone access is disabled.' : 'Synthetic temporary outage'
@@ -73,7 +77,18 @@ try {
         });
       });
       await page.goto(origin);
-      if (disabled) {
+      if (scenario === 'incompatible' || scenario === 'upgrade') {
+        await page.locator('#phone-incompatible').waitFor({state:'visible', timeout:3000});
+        assert.equal(await page.locator('#login').isVisible(), false);
+        assert.equal(await page.locator('#phone-disabled').isVisible(), false);
+        assert.equal(await page.locator('#protocol-reload').isVisible(), true);
+        assert.equal(await page.locator('#protocol-draft').isVisible(), false);
+        await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+        await page.clock.fastForward(60000);
+        assert.equal(statuses,1);
+        assert.equal(sockets,0);
+        console.log('PASS Explicit '+scenario+' stops automatic recovery and offers a reload');
+      } else if (disabled) {
         await page.locator('#phone-disabled').waitFor({ state: 'visible' });
         assert.match(await page.locator('#phone-disabled').innerText(), /On your PC/);
         assert.match(await page.locator('#phone-disabled').innerText(), /Pair again with new access/);
@@ -107,6 +122,15 @@ try {
         assert.equal(sockets, 2, 'Only one new socket is opened');
         assert.equal(await page.locator('#login').isVisible(), false);
         console.log('PASS Warm WebKit reconnect survives repeated 503s, opens one replacement socket and renders a fresh chat list');
+        await page.locator('#message').evaluate(node=>{node.value='Unsent synthetic draft';});
+        await activeSocket.close();
+        await page.locator('#phone-incompatible').waitFor({state:'visible',timeout:4500});
+        assert.equal(await page.locator('#protocol-draft').inputValue(),'Unsent synthetic draft');
+        assert.equal(await page.locator('#message').inputValue(),'Unsent synthetic draft');
+        await page.clock.fastForward(60000);
+        assert.equal(statuses,6);
+        assert.equal(sockets,2);
+        console.log('PASS Protocol change preserves the draft and leaves a copyable recovery field');
       }
       assert.deepEqual(errors, [], 'Production page must load without browser or encrypted-fixture errors');
     } finally { await context.close(); }

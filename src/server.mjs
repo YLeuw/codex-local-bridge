@@ -1,3 +1,4 @@
+import { encryptedProtocol } from '../public/channel-crypto.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -307,6 +308,7 @@ async function dispatchAction(req, method, url, getBody) {
     }
   }
   if (url.pathname === '/api/status' && method === 'GET') return {
+    liveProtocol: encryptedProtocol,
     hostname: os.hostname(), backendReady: Boolean(rpc?.ready), backendPid: backendState?.pid,
     backendError: rpc?.ready ? null : backendError, workspaces: config.workspaces,
     publicOrigin: config.publicOrigin || null, version, buildId,

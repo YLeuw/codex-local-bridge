@@ -16,6 +16,11 @@ export class LiveSocket {
     const active=()=>!this.closed&&!this.ended&&ws.readyState===WebSocket.OPEN;
     const opening = setTimeout(() => this.retire(),8000);
     ws.onopen = async () => {
+      if(ws.protocol!==encryptedProtocol){
+        this.closeReason='protocol_mismatch';
+        this.retire();
+        return;
+      }
       try {const offer=await channel.offer();if(active())ws.send(offer);}catch{this.retire();}
     };
     ws.onmessage = ({data}) => {
@@ -53,7 +58,7 @@ export class LiveSocket {
       clearTimeout(opening);
       for (const p of this.pending.values()) { clearTimeout(p.timer); p.reject(this.lost(p.action)); }
       this.pending.clear();
-      if (!this.closed) onClose();
+      if (!this.closed) onClose(this.closeReason);
     };
     ws.onclose = finish;
     // The browser may wait for a close handshake long after our deadline.
