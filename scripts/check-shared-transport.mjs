@@ -15,6 +15,7 @@ const clients = new Set();
 const provider = http.createServer();
 let phase = 'setup';
 let calls = 0;
+let proposeEdit = false;
 const waiting = Promise.withResolvers();
 const release = Promise.withResolvers();
 
@@ -30,12 +31,23 @@ async function listen(server) {
   return server.address().port;
 }
 provider.on('request', async (req, res) => {
-  req.resume();
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
   if (req.method !== 'POST' || !req.url.endsWith('/responses')) {
     res.writeHead(404).end();
     return;
   }
   const n = ++calls;
+  const edit = proposeEdit;
+  proposeEdit = false;
+  if (edit && !req.headers['content-encoding']) {
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    const patch = body.tools?.find((tool) => tool.name === 'apply_patch');
+    report(
+      'patch interface ' +
+        (patch?.type === 'custom' ? 'custom' : patch?.type === 'function' ? 'function' : 'absent')
+    );
+  }
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const send = (type, fields) =>
     res.write('event: ' + type + '\ndata: ' + JSON.stringify({ type, ...fields }) + '\n\n');
@@ -46,26 +58,25 @@ provider.on('request', async (req, res) => {
     await release.promise;
   }
   if (res.destroyed) return;
-  const item =
-    n === 1
-      ? {
-          type: 'custom_tool_call',
-          id: 'ctc_1',
-          call_id: 'call_1',
-          name: 'apply_patch',
-          input: '*** Begin Patch\n*** Add File: declined.txt\n+fixture\n*** End Patch\n'
-        }
-      : {
-          type: 'message',
-          id: 'msg_' + n,
-          role: 'assistant',
-          content: [{ type: 'output_text', text: 'Synthetic reply', annotations: [] }]
-        };
+  const item = edit
+    ? {
+        type: 'custom_tool_call',
+        id: 'ctc_1',
+        call_id: 'call_1',
+        name: 'apply_patch',
+        input: '*** Begin Patch\n*** Add File: declined.txt\n+fixture\n*** End Patch\n'
+      }
+    : {
+        type: 'message',
+        id: 'msg_' + n,
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'Synthetic reply', annotations: [] }]
+      };
   send('response.output_item.added', {
     output_index: 0,
-    item: n === 1 ? { ...item, input: '' } : { ...item, content: [] }
+    item: edit ? { ...item, input: '' } : { ...item, content: [] }
   });
-  if (n === 1)
+  if (edit)
     send('response.custom_tool_call_input.delta', {
       output_index: 0,
       item_id: item.id,
@@ -96,8 +107,14 @@ async function connect(url, token, name) {
   });
   clients.add(ws);
   const frames = [];
+  let next = Promise.withResolvers();
   let seq = 0;
-  ws.on('message', (data) => frames.push(JSON.parse(data.toString())));
+  ws.on('message', (data) => {
+    frames.push(JSON.parse(data.toString()));
+    next.resolve();
+    next = Promise.withResolvers();
+  });
+  ws.on('close', () => next.resolve());
   ws.on('error', () => {});
   await once(ws, 'open');
   const send = (frame) => ws.send(JSON.stringify(frame));
@@ -107,7 +124,19 @@ async function connect(url, token, name) {
       const index = frames.findIndex(predicate);
       if (index !== -1) return frames.splice(index, 1)[0];
       check(ws.readyState === WebSocket.OPEN, 'connection closed');
-      await delay(15);
+      const remaining = end - Date.now();
+      if (remaining <= 0) break;
+      let timer;
+      try {
+        await Promise.race([
+          next.promise,
+          new Promise((resolve) => {
+            timer = setTimeout(resolve, remaining);
+          })
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
     }
     const known = [
       'turn/started',
@@ -268,11 +297,18 @@ async function probe() {
   check(steer.turnId === turn.id && read.thread.id === threadId, 'concurrent turn mismatch');
   report('second client steered the first client turn during a history read');
   release.resolve();
+  const first = await a.take(
+    (f) => f.method === 'turn/completed' && f.params.turn.id === turn.id,
+    'steered turn'
+  );
+  check(first.params.turn.status === 'completed', 'steered turn failed');
   phase = 'approval';
+  proposeEdit = true;
+  const change = await a.rpc('turn/start', { threadId, input: input('Synthetic edit') });
   const approval = await b.take(
     (f) =>
       (f.method === 'item/fileChange/requestApproval' && f.params.threadId === threadId) ||
-      (f.method === 'turn/completed' && f.params.turn.id === turn.id),
+      (f.method === 'turn/completed' && f.params.turn.id === change.turn.id),
     'file approval'
   );
   if (approval.method === 'turn/completed') {
@@ -281,10 +317,10 @@ async function probe() {
       if (kinds.has(kind)) report('completed with ' + kind);
     throw Error('completed before approval');
   }
-  check(approval.params.turnId === turn.id, 'wrong approval turn');
+  check(approval.params.turnId === change.turn.id, 'wrong approval turn');
   b.send({ id: approval.id, result: { decision: 'decline' } });
   const done = await a.take(
-    (f) => f.method === 'turn/completed' && f.params.turn.id === turn.id,
+    (f) => f.method === 'turn/completed' && f.params.turn.id === change.turn.id,
     'completion'
   );
   check(done.params.turn.status === 'completed', 'turn failed');
