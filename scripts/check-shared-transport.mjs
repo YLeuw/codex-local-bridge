@@ -40,13 +40,26 @@ provider.on('request', async (req, res) => {
   const n = ++calls;
   const edit = proposeEdit;
   proposeEdit = false;
+  let command;
   if (edit && !req.headers['content-encoding']) {
     const body = JSON.parse(Buffer.concat(chunks).toString());
-    const patch = body.tools?.find((tool) => tool.name === 'apply_patch');
-    report(
-      'patch interface ' +
-        (patch?.type === 'custom' ? 'custom' : patch?.type === 'function' ? 'function' : 'absent')
-    );
+    const tools = body.tools.flatMap((tool) => tool.tools || [tool]);
+    const offered = tools.map((tool) => tool.name);
+    const supported = ['exec_command', 'shell_command', 'shell', 'apply_patch'];
+    report('available interfaces ' + supported.filter((name) => offered.includes(name)).join(','));
+    const name = supported.find((name) => offered.includes(name));
+    if (name && name !== 'apply_patch') {
+      const cmd = 'touch declined.txt';
+      const args =
+        name === 'exec_command' ? { cmd } : { command: name === 'shell' ? ['sh', '-c', cmd] : cmd };
+      command = {
+        type: 'function_call',
+        id: 'fc_1',
+        call_id: 'call_1',
+        name,
+        arguments: JSON.stringify(args)
+      };
+    }
   }
   res.writeHead(200, { 'Content-Type': 'text/event-stream' });
   const send = (type, fields) =>
@@ -58,25 +71,37 @@ provider.on('request', async (req, res) => {
     await release.promise;
   }
   if (res.destroyed) return;
-  const item = edit
-    ? {
-        type: 'custom_tool_call',
-        id: 'ctc_1',
-        call_id: 'call_1',
-        name: 'apply_patch',
-        input: '*** Begin Patch\n*** Add File: declined.txt\n+fixture\n*** End Patch\n'
-      }
-    : {
-        type: 'message',
-        id: 'msg_' + n,
-        role: 'assistant',
-        content: [{ type: 'output_text', text: 'Synthetic reply', annotations: [] }]
-      };
+  const item =
+    command ??
+    (edit
+      ? {
+          type: 'custom_tool_call',
+          id: 'ctc_1',
+          call_id: 'call_1',
+          name: 'apply_patch',
+          input: '*** Begin Patch\n*** Add File: declined.txt\n+fixture\n*** End Patch\n'
+        }
+      : {
+          type: 'message',
+          id: 'msg_' + n,
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Synthetic reply', annotations: [] }]
+        });
   send('response.output_item.added', {
     output_index: 0,
-    item: edit ? { ...item, input: '' } : { ...item, content: [] }
+    item: command
+      ? { ...item, arguments: '' }
+      : edit
+        ? { ...item, input: '' }
+        : { ...item, content: [] }
   });
-  if (edit)
+  if (command)
+    send('response.function_call_arguments.delta', {
+      output_index: 0,
+      item_id: item.id,
+      delta: item.arguments
+    });
+  else if (edit)
     send('response.custom_tool_call_input.delta', {
       output_index: 0,
       item_id: item.id,
@@ -274,6 +299,7 @@ async function probe() {
     cwd,
     modelProvider: 'fixture',
     sandbox: 'read-only',
+    approvalsReviewer: 'user',
     approvalPolicy: 'untrusted'
   });
   const threadId = thread.id;
@@ -307,7 +333,10 @@ async function probe() {
   const change = await a.rpc('turn/start', { threadId, input: input('Synthetic edit') });
   const approval = await b.take(
     (f) =>
-      (f.method === 'item/fileChange/requestApproval' && f.params.threadId === threadId) ||
+      (['item/fileChange/requestApproval', 'item/commandExecution/requestApproval'].includes(
+        f.method
+      ) &&
+        f.params.threadId === threadId) ||
       (f.method === 'turn/completed' && f.params.turn.id === change.turn.id),
     'file approval'
   );
