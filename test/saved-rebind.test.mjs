@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -9,6 +10,32 @@ import { SavedQuestions } from '../src/saved-questions.mjs';
 const event = (payload) => JSON.stringify({ type: 'event_msg', payload }) + '\n';
 const message = (message) => event({ type: 'user_message', message });
 const start = (turn_id) => event({ type: 'task_started', turn_id });
+
+test(
+  'Windows short aliases for the same directory retain saved access',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const f = await fixture(t);
+    await fs.writeFile(f.file, message('alias'));
+    const short = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        '[Console]::OutputEncoding=[Text.Encoding]::UTF8; (New-Object -ComObject Scripting.FileSystemObject).GetFolder($env:FIXTURE_DIR).ShortPath'
+      ],
+      { windowsHide: true, env: { ...process.env, FIXTURE_DIR: f.dir }, encoding: 'utf8' }
+    ).trim();
+    assert.ok(path.isAbsolute(short));
+    const reader = new SavedQuestions();
+    await reader.read(
+      { id: 'thread', path: path.join(short, 'rollout.jsonl') },
+      { timeline: true }
+    );
+    assert.equal(reader.files.get('thread').timeline.page().items[0].item.content[0].text, 'alias');
+  }
+);
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'saved-rebind-'));
