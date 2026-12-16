@@ -306,6 +306,7 @@ test(
       await new Promise((resolve) => setTimeout(resolve, 40));
     }
     assert.equal(status?.backendReady, true);
+    assert.equal(status.liveProtocol, (await import('../public/channel-crypto.js')).encryptedProtocol);
     assert.equal(status.storageProtection.encrypted, true);
     assert.equal(status.deviceAttribution.required, true);
     assert.equal((await fetch(base + '/api/schedules')).status, 401);

@@ -32,14 +32,21 @@ function fixture(t) {
     });
   }
   let opens = 0,
-    closes = 0;
+    closes = 0,
+    reason;
   const live = new LiveSocket(
     () => assert.fail('stale event'),
     () => opens++,
-    () => closes++
+    (code) => {
+      closes++;
+      reason = code;
+    }
   );
   return {
     live,
+    get reason() {
+      return reason;
+    },
     get opens() {
       return opens;
     },
@@ -48,6 +55,16 @@ function fixture(t) {
     }
   };
 }
+
+test('a different negotiated protocol stops before any data is sent', async (t) => {
+  const f = fixture(t);
+  f.live.ws.protocol = 'another-version';
+  await f.live.ws.onopen();
+  assert.equal(f.live.ws.sent.length, 0);
+  assert.equal(f.reason, 'protocol_mismatch');
+  assert.equal(f.closes, 1);
+  assert.equal(f.opens, 0);
+});
 
 test('intentional close cannot reopen the transport or start Queue fallback', async (t) => {
   const f = fixture(t),

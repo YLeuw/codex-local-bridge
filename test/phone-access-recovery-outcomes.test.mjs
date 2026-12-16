@@ -29,6 +29,7 @@ function fixture(responses, warm = false) {
     fetch: async (url, options) => {
       requests.push({ url, method: options?.method || 'GET' });
       const response = responses[Math.min(requests.length - 1, responses.length - 1)];
+      if (response instanceof Error) throw response;
       return { ok: response.status === 200, status: response.status, json: async () => response.body };
     },
     setTimeout(fn, delay) { const timer = { id: ++serial, fn, delay }; timers.set(timer.id, timer); return timer; },
@@ -60,6 +61,27 @@ function fixture(responses, warm = false) {
 }
 
 for (const warm of [false, true]) {
+  test(`${warm ? 'warm' : 'cold'} connection refusal recovers without submitting the draft`, async () => {
+    const f = fixture([new TypeError('Failed to fetch'), { status: 200, body: { backendReady: true } }], warm);
+    if (warm) {
+      Object.assign(f.context, {
+        socket: null, connectedTransport() {}, subscribe() {}, refreshStopReceipts() {},
+        async refreshVisibleThreads() {}, async refreshSchedules() {}, refreshAttention() {}
+      });
+      f.context.connectEvents();
+      f.context.socket.opened();
+      f.context.socket.closed();
+      await f.tick();
+    }
+    else await f.context.boot();
+    assert.equal(f.timers.size, 1);
+    await f.tick();
+    assert.deepEqual(f.requests, Array(2).fill({ url: '/api/status', method: 'GET' }));
+    assert.equal(f.timers.size, 0);
+    assert.equal(f.transports, warm ? 2 : 1);
+    assert.equal(f.element('message').value, f.draft.text);
+    assert.equal(f.context.sendAttempt, f.attempt);
+  });
   test(`${warm ? 'warm' : 'cold'} disabled phone access stops automatic recovery and retains unsent input`, async () => {
     const f = fixture([{ status: 503, body: { code: 'phone_access_disabled', error: 'Phone access is disabled.' } }], warm);
     if (warm) { f.context.connectionLost(); await f.tick(); }
