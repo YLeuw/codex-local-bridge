@@ -280,7 +280,7 @@ node scripts/state-maintenance.mjs verify --backup "$newFolder/snapshot" --trust
 
 Choose a new private folder outside the source. Save the returned manifest hash and new public key independently after verification. A successful operation publishes `snapshot` by renaming a verified staging directory. If interrupted before publication, leave `snapshot.partial` unused and retry with the original backup in another new folder. If interrupted after publication, verify the existing snapshot against the original before deciding whether to keep it. Never combine files from two attempts.
 
-Restore into a new directory using the current reader and the original checkpoint. The restore review guard remains active. Writers predating handover support cannot read these signatures. Keep the old generation available for those readers. Avoid activating two copies or rolling back over new deliveries or revocations.
+Restore into a new directory using the current reader and the original checkpoint. The restore review guard remains active. During managed compatibility checks, the probe asks the target payload to verify rotated schedules and device records without opening a writer. Missing readers, inconsistent handovers or a missing signed history stop the check. Readers predating handover support need the original generation. Avoid activating two copies or rolling back over new deliveries or revocations.
 
 ### Check disk space before backup or restore
 

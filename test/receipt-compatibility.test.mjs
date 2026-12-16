@@ -90,6 +90,46 @@ async function fixture(t, { actualRuntime = false, composerReader = false } = {}
 }
 const protector = (bytes) => Buffer.from(bytes);
 
+test('a rotated backup needs both target audit readers even when receipts are readable', async (t) => {
+  const f = await fixture(t);
+  const { createStateBackup } = await import('../src/state-backup.mjs');
+  const { rotateBackup } = await import('../src/rotate-backup.mjs');
+  const { ScheduleStore } = await import('../src/schedule-integrity.mjs');
+  const { inspectTargetReceipts } = await import('../scripts/receipt-compatibility-probe.mjs');
+  const cipher = new StorageCipher(key);
+  const file = (name) => path.join(f.data, name);
+  await fs.writeFile(file('storage-key.dpapi'), key);
+  await fs.writeFile(file('config.json'), '{}');
+  for (const name of ['access-token', 'backend-token'])
+    await fs.writeFile(file(name), crypto.randomBytes(32).toString('hex'));
+  await f.journal().run('signed_request_12345', 'fixture', {}, async () => ({ ok: true }));
+  const store = new ScheduleStore(file('schedules.json'), file('schedule-signing-key.pem'), {
+    cipher
+  });
+  store.read();
+  store.write({ jobs: [{ id: 'one' }] });
+  const saved = await createStateBackup(f.data, { version: 'fixture', cipher });
+  const source = file('backups/' + saved.backupId);
+  const destination = file('next');
+  await rotateBackup(source, destination, saved.publicKey, {
+    cipher,
+    manifestHash: digest(await fs.readFile(path.join(source, 'manifest.json')))
+  });
+  const data = path.join(destination, 'snapshot');
+  const probe = (payload) => inspectTargetReceipts({ payload, data, protect: protector });
+  const before = await fs.readFile(path.join(data, 'schedules.json'));
+  await assert.rejects(probe(f.payload), /compatibility/i);
+  const current = fileURLToPath(new URL('../', import.meta.url));
+  assert.equal((await probe(current)).receiptState, 'readable');
+  await fs.unlink(path.join(data, 'schedules.json'));
+  await assert.rejects(probe(current), /compatibility/i);
+  await fs.writeFile(path.join(data, 'schedules.json'), before);
+  await fs.unlink(path.join(data, 'device-audit.jsonl'));
+  await assert.rejects(probe(current), /compatibility/i);
+  assert.deepEqual(await fs.readFile(path.join(data, 'schedules.json')), before);
+  await assert.rejects(fs.access(path.join(data, 'device-audit.jsonl')), { code: 'ENOENT' });
+});
+
 async function pendingIntent(f, { dpapi = false } = {}) {
   const { ComposerIntents } = await import('../src/composer-intents.mjs');
   if (!dpapi) await fs.writeFile(path.join(f.data, 'storage-key.dpapi'), key);
