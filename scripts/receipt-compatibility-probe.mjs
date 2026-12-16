@@ -63,6 +63,20 @@ export async function inspectTargetReceipts({ payload, data, protect }) {
       create: false,
       ...(protect ? { protect } : {})
     });
+    const schedules = path.join(data, 'schedules.json');
+    const scheduleStat = await fs.lstat(schedules).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (scheduleStat) {
+      if (!scheduleStat.isFile() || scheduleStat.isSymbolicLink()) throw refusal();
+      const saved = JSON.parse(storage.readProtectedFile(schedules, cipher));
+      if (saved.version === 3) {
+        const target = await import(
+          pathToFileURL(path.join(payload, 'src/schedule-integrity.mjs')).href
+        );
+        if (target.scheduleStoreVersion(saved.jobs) !== 3) throw refusal();
+      }
+    }
     // A readable legacy envelope is not delivery-ready without migration.
     // This probe must never perform that migration on the target's behalf.
     if (receipt && reader.readReceiptFile(file, { cipher }).needsRewrite) throw refusal();

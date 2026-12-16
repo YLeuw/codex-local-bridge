@@ -24,6 +24,7 @@ try{
   let reset=Math.floor(Date.now()/1000)+3600,usageAvailable=true;
   let savedDraft=null,holdDraftSave=false,releaseDraftSave;
   const draftWrites=[];
+  const imageId='12345678-1000-4000-8000-123456789abc';
   page.on('pageerror',error=>errors.push(error.message));
   const thread={id:'fixture',name:'Draft integration fixture',cwd:'fixture'},detail=()=>({thread,controlled:true,activeTurn,goal:null,items:[],approvals:[],turns:[],queue:{data:[],nextCursor:null},nativeDraft:mirror.read('fixture')});
   const push=()=>send?.({event:{method:'bridge/threadSnapshot',streamId:'fixture',revision:++revision,params:{threadId:'fixture',detail:detail()}}});
@@ -44,6 +45,10 @@ try{
     socket.onMessage(async raw=>{
       if(!channel.ready){socket.send(Buffer.from(await channel.handshake(raw)));return;}
       const frame=await channel.open(raw);
+      if(frame.path==='/api/uploads'){
+        assert.ok(frame.binary.length>0);
+        return send({id:frame.id,result:{id:imageId}});
+      }
       if (typeof frame.path === 'string' && frame.path.endsWith('/composer-attempts') && !frame.body) return send({id:frame.id,result:{intents:[]}});
       if(frame.subscribe!==undefined){if(frame.subscribe)push();return send({id:frame.id,result:{threadId:frame.subscribe}});}
       if(frame.path==='/api/schedules/audit')return send({id:frame.id,result:auditStore.export()});
@@ -111,6 +116,11 @@ try{
   write('');await page.locator('#native-draft').waitFor({state:'hidden'});
   assert.equal(requests.length,reads);assert.equal(sockets,1);assert.deepEqual(errors,[]);
   assert.equal(await page.locator('#owner-note').count(),0);assert.equal(await page.locator('#composer-usage').count(),0);
+  await page.locator('#image-files').setInputFiles({
+    name:'synthetic.png',mimeType:'image/png',
+    buffer:Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==','base64')
+  });
+  await page.waitForFunction(()=>document.querySelector('#composer').dataset.imageCount==='1'&&document.querySelector('#composer').dataset.uploading==='false',null,{timeout:4000});
   await page.locator('#composer-more').click();await page.locator('#schedule').click();
   const maximum=await page.locator('#schedule-time').getAttribute('max');assert.ok(maximum);
   const {localScheduleValue}=await import('../public/schedule-time.js');
@@ -131,9 +141,13 @@ try{
   await page.locator('#schedule-when').selectOption('now');assert.equal(await page.locator('#schedule-time').isDisabled(),true);
   await page.locator('#save-schedule').click();await page.locator('#schedule-dialog').waitFor({state:'hidden'});
   assert.equal(scheduled.length,1);assert.equal(scheduled[0].timing,'now');assert.equal(scheduled[0].timeZone,'Europe/Amsterdam');
+  assert.deepEqual(scheduled[0].attachments,[imageId]);
+  assert.equal(await page.locator('#image-drafts .image-draft').count(),0);
   await page.locator('#scheduled-panel').getByRole('button',{name:'Edit',exact:true}).click();
   await page.locator('#schedule-dialog').waitFor({state:'visible'});
   assert.equal(await page.locator('#schedule-time-zone').inputValue(),'Europe/Amsterdam','An existing message keeps its own zone while the phone uses New York');
+  assert.equal(await page.locator('#schedule-images').textContent(),'1 image attached');
+  console.log('PASS Scheduling preserves the uploaded image ID, clears the submitted attachment and shows it on edit.');
   await page.locator('#cancel-schedule-dialog').click();
   await page.locator('#composer-more').click();await page.locator('#schedule').click();
   assert.equal(await page.locator('#schedule-time-zone').inputValue(),'America/New_York');

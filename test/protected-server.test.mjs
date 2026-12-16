@@ -472,6 +472,20 @@ test(
       deviceRequest('/api/uploads', { mime: 'image/png' }, Buffer.from('not an image')),
       (error) => error.status === 415
     );
+    const scheduledUpload = await deviceRequest('/api/uploads', { mime: 'image/png' }, png);
+    const withImage = { ...body, requestId: crypto.randomUUID(), attachments: [scheduledUpload.id] };
+    const acceptedImage = await deviceRequest('/api/schedules', withImage);
+    const scheduledState = JSON.parse(readProtectedFile(path.join(runtime, 'schedules.json'), cipher));
+    const imageJob = scheduledState.jobs.find(job => job.id === acceptedImage.scheduleId);
+    assert.deepEqual(imageJob.attachments, [scheduledUpload.id]);
+    assert.equal(fs.readFileSync(path.join(runtime, 'schedules.json')).includes(Buffer.from(scheduledUpload.id)), false);
+    await assert.rejects(
+      deviceRequest('/api/schedules', {...withImage, requestId:crypto.randomUUID(), attachments:[crypto.randomUUID()]}),
+      {status:404}
+    );
+    assert.equal((await deviceRequest('/api/uploads/' + scheduledUpload.id + '/release', {
+      requestId: crypto.randomUUID(), unused: true
+    })).releaseScheduled,false);
     const privateKey = crypto.createPrivateKey(
       readProtectedFile(path.join(runtime, 'local-action-key.pem'), cipher)
     );

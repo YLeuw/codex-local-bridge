@@ -64,6 +64,7 @@ export function imageDrafts({upload,render,notice,changed=()=>{},release=async()
   });
   return {
     async whenIdle(){while(pending.size)await Promise.allSettled([...pending]);},
+    uploading:()=>pending.size>0,
     ids:()=>drafts.map(d=>d.id),
     snapshot:()=>drafts.slice(),
     restore(rows){generation++;drafts.splice(0,drafts.length,...rows);draw();},

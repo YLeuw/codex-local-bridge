@@ -61,8 +61,12 @@ export async function readUploadedImage(id,{directory=root,cipher=uploadCipher,a
     }catch(error){if(error instanceof HttpError)throw error;throw new HttpError(404,'An attached image is unavailable. Attach it again.');}
     finally{await handle?.close();}
 }
-export async function nativeImages(ids,options={}){
+export function checkAttachmentIds(ids) {
   if(!Array.isArray(ids)||ids.length>4||new Set(ids).size!==ids.length||ids.some(id=>typeof id!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)))throw new HttpError(400,'Invalid image attachments.');
+  return [...ids];
+}
+export async function nativeImages(ids,options={}){
+  checkAttachmentIds(ids);
   const images=[];for(const id of ids){const {bytes,mime}=await readUploadedImage(id,options);images.push({id,src:'data:'+mime+';base64,'+bytes.toString('base64')});}return images;
 }
 export async function messageInput(text,attachments=[]) {
