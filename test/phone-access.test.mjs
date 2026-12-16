@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { once } from 'node:events';
+import { get } from 'node:http';
 import { WebSocket } from 'ws';
 import { StorageCipher } from '../src/protected-storage.mjs';
 import { PhoneAccessPolicy } from '../src/phone-access.mjs';
@@ -149,17 +150,24 @@ test(
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const base = 'http://127.0.0.1:' + server.address().port;
+    // The OS can assign a port that Fetch rejects before reaching the fixture.
+    // Exercise the HTTP boundary on the same listener as the encrypted stream.
+    async function status(route, headers) {
+      const request = get(base + route, { headers, agent: false });
+      request.setTimeout(5000, () => request.destroy(new Error('Fixture request timed out')));
+      const [response] = await once(request, 'response');
+      response.resume();
+      await once(response, 'end');
+      return response.statusCode;
+    }
+    const originalSession = { Cookie: 'codex_bridge=' + cookie };
     t.after(async () => {
       stop();
       for (const client of clients) client.close();
       server.closeAllConnections();
       await new Promise((resolve) => server.close(resolve));
     });
-    assert.equal(
-      (await fetch(base + '/api/example', { headers: { Cookie: 'codex_bridge=' + cookie } }))
-        .status,
-      200
-    );
+    assert.equal(await status('/api/example', originalSession), 200);
     const ws = new WebSocket(base.replace('http:', 'ws:') + '/api/live', encryptedProtocol, {
       origin: base,
       headers: { Authorization: 'Bearer ' + f.token }
@@ -174,18 +182,10 @@ test(
     const closed = once(ws, 'close');
     f.policy.disable();
     assert.equal((await closed)[0], 1008);
-    assert.equal(
-      (await fetch(base + '/api/example', { headers: { Cookie: 'codex_bridge=' + cookie } }))
-        .status,
-      503
-    );
-    assert.equal((await fetch(base + '/healthz')).status, 200);
+    assert.equal(await status('/api/example', originalSession), 503);
+    assert.equal(await status('/healthz'), 200);
     f.policy.enable({ operation: 're-pair' });
-    assert.equal(
-      (await fetch(base + '/api/example', { headers: { Cookie: 'codex_bridge=' + cookie } }))
-        .status,
-      503
-    );
+    assert.equal(await status('/api/example', originalSession), 503);
     const token = fs.readFileSync(path.join(f.runtime, 'access-token'), 'utf8').trim();
     const next = createBrowserBoundary({ config, accessToken: token, allowedHosts });
     assert.equal(next.authorized({ headers: { cookie: 'codex_bridge=' + cookie } }), null);
