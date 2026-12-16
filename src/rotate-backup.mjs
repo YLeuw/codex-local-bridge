@@ -12,17 +12,7 @@ async function write(file, bytes) {
   await fs.writeFile(file, bytes, { flag: 'wx', mode: 0o600, flush: true });
 }
 
-// Only transform a verified, private copy. The staged key and both histories
-// reach the final path in one directory rename. Never modify a running writer.
-export async function rotateBackup(source, destination, trustedKey, { cipher, manifestHash } = {}) {
-  source = await fs.realpath(source);
-  destination = path.join(
-    await fs.realpath(path.dirname(path.resolve(destination))),
-    path.basename(path.resolve(destination))
-  );
-  const relative = path.relative(source, destination);
-  if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep))
-    throw Error('Choose a new directory outside the source backup.');
+async function retainedSource(source, trustedKey, cipher, manifestHash) {
   if (typeof manifestHash !== 'string' || !/^[a-f0-9]{64}$/.test(manifestHash))
     throw Error('Supply the retained manifest SHA-256.');
   const manifest = await verifyStateBackup(source, trustedKey, { cipher });
@@ -36,6 +26,82 @@ export async function rotateBackup(source, destination, trustedKey, { cipher, ma
   const original = await fs.readFile(path.join(source, 'manifest.json'));
   if (digest(original) !== manifestHash || canonical(JSON.parse(original)) !== canonical(manifest))
     throw Error('Backup differs from the retained manifest.');
+  return { manifest, cipher };
+}
+
+const domain = 'codex-bridge.rotation-publication.v1';
+const invalid = () =>
+  Error('Published rotation does not match the retained source and signed result.');
+async function readEvidence(file, limit) {
+  const stat = await fs.lstat(file);
+  if (!stat.isFile() || stat.size > limit) throw invalid();
+  return fs.readFile(file);
+}
+
+// Anchor the new key in the old signer's exact publication. A second valid
+// rotation of the same source must not permit mixing files between results.
+export async function verifyRotation(
+  source,
+  destination,
+  trustedKey,
+  { cipher, manifestHash } = {}
+) {
+  source = await fs.realpath(source);
+  const retained = await retainedSource(source, trustedKey, cipher, manifestHash);
+  const snapshot = path.join(destination, 'snapshot');
+  if (!(await fs.lstat(destination)).isDirectory() || !(await fs.lstat(snapshot)).isDirectory())
+    throw invalid();
+  const { signature, ...body } = JSON.parse(
+    await readEvidence(path.join(destination, 'rotation.json'), 4096)
+  );
+  if (
+    body.domain !== domain ||
+    body.source !== manifestHash ||
+    typeof signature !== 'string' ||
+    !/^[0-9a-f]{128}$/.test(signature) ||
+    !crypto.verify(
+      null,
+      Buffer.from(canonical(body)),
+      retained.manifest.publicKey,
+      Buffer.from(signature, 'hex')
+    )
+  )
+    throw invalid();
+  const pin = await readEvidence(path.join(destination, 'public-key.pem'), 256);
+  const bytes = await readEvidence(path.join(snapshot, 'manifest.json'), 16 * 1024 * 1024);
+  if (!pin.equals(Buffer.from(body.publicKey)) || digest(bytes) !== body.manifestHash)
+    throw invalid();
+  const verified = await verifyStateBackup(snapshot, body.publicKey, {
+    cipher: retained.cipher,
+    checkpointBackup: source
+  });
+  if (
+    canonical(verified) !== canonical(JSON.parse(bytes)) ||
+    verified.backupId !== body.backupId ||
+    digest(await fs.readFile(path.join(source, 'manifest.json'))) !== manifestHash
+  )
+    throw invalid();
+  return {
+    backupId: verified.backupId,
+    publicKey: verified.publicKey,
+    manifestHash: body.manifestHash
+  };
+}
+
+// Only transform a verified, private copy. The staged key and both histories
+// reach the final path in one directory rename. Never modify a running writer.
+export async function rotateBackup(source, destination, trustedKey, { cipher, manifestHash } = {}) {
+  source = await fs.realpath(source);
+  destination = path.join(
+    await fs.realpath(path.dirname(path.resolve(destination))),
+    path.basename(path.resolve(destination))
+  );
+  const relative = path.relative(source, destination);
+  if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep))
+    throw Error('Choose a new directory outside the source backup.');
+  const retained = await retainedSource(source, trustedKey, cipher, manifestHash);
+  const { manifest } = retained;
+  cipher = retained.cipher;
   await fs.mkdir(destination, { mode: 0o700 });
   const stage = path.join(destination, 'snapshot.partial');
   await fs.mkdir(stage, { mode: 0o700 });
@@ -143,6 +209,15 @@ export async function rotateBackup(source, destination, trustedKey, { cipher, ma
   if (digest(await fs.readFile(path.join(source, 'manifest.json'))) !== manifestHash)
     throw Error('Source manifest changed during preparation.');
   await write(path.join(destination, 'public-key.pem'), pin);
+  const result = { backupId: body.backupId, publicKey: pin, manifestHash: digest(bytes) };
+  const publication = { domain, source: manifestHash, ...result };
+  await write(
+    path.join(destination, 'rotation.json'),
+    JSON.stringify({
+      ...publication,
+      signature: sign(previous, Buffer.from(canonical(publication)))
+    })
+  );
   await fs.rename(stage, path.join(destination, 'snapshot'));
-  return { backupId: body.backupId, publicKey: pin, manifestHash: digest(bytes) };
+  return result;
 }
