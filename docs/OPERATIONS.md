@@ -198,6 +198,10 @@ If VS Code reports a failed message after a restart, open the queue and expand *
 
 Queue refusal receipts with `queue-validation-before-dispatch` require a reader that supports the rejection kind and the operation. This includes `native-fallback` before submission and `native-cleanup` before removing a failed editor copy. Older builds may refuse these records even if they can read ordinary queue refusals. Keep a compatible build for restore or rollback. Never delete or rewrite receipts to make an older build start.
 
+Do not designate the released v1.0.2 reader as a rollback target for a build that writes these refusals. It rejects a journal containing even one such refusal, including after a successful retry if the earlier record is still present. Normal compaction keeps an unresolved refusal. A completed entry alone can be readable again, so a successful check on one snapshot cannot establish compatibility for later writes.
+
+Before upgrading, retain a recovery build that can read all three refusal types. Run `node --test test/receipt-compatibility.test.mjs` from its source checkout, then use the versioned setup check against the actual protected state. If no compatible recovery build is available, postpone the upgrade. Never retry a message or force compaction to prepare for a downgrade.
+
 Versioned setup checks the selected build's actual reader before switching code and checks again after delivery writers settle. If rollback is refused, keep the current build and protected state for reconciliation. A loaded host without reversible writer controls is left running; stop the managed app through its normal Stop control before retrying an offline update. See [installation lifecycle](INSTALLATION-LIFECYCLE.md). This does not migrate a legacy installation layout.
 
 A present composer-intent store requires a compatible reader even after its last record is acknowledged. Do not remove the file or restore stale receipts to permit an older build. Reopen management using the current verified release before changing versions: an older cached installer or already-open old controller cannot be assumed to enforce checks introduced later.
