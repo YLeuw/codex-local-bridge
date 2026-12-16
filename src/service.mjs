@@ -1852,9 +1852,9 @@ export class BridgeService extends EventEmitter {
     return { threadId: id, status: 'archived' };
   }
 
-  answer(id, body) {
+  answer(id, body, assertDevice) {
     if (this.disposed || this.requestsTransferred)
       return Promise.reject(new HttpError(503, 'Connection changed. Refresh the question.'));
-    return this.requests.answer(id, body);
+    return this.requests.answer(id, body, assertDevice);
   }
 }

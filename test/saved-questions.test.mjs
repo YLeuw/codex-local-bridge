@@ -87,6 +87,12 @@ test('saved question answers stay usable through an unrelated IDE writer lock',a
   };
   const service=new BridgeService(rpc,{workspaces:[]});const detail=await service.read('legacy');assert.equal(detail.controlled,false);
   const question=detail.approvals[0];assert.ok(question);
+  await assert.rejects(service.answer(question.id, {
+    requestId: 'revoked_1234567890',
+    answers: { [question.params.questions[0].id]: 'A' }
+  }, () => { throw Object.assign(Error('revoked'), { code: 'device_not_approved' }); }),
+  { code: 'device_not_approved' });
+  assert.equal(rpc.calls.some(c => c.method === 'thread/queue/add'), false);
   const result=await service.answer(question.id,{requestId:'receipt_1234567890',answers:{[question.params.questions[0].id]:'B'}});
   assert.equal(result.status,'queued');
   const queued=rpc.calls.find(c=>c.method==='thread/queue/add');assert.equal(parseQuestionReply(queued.params.input[0].text)[0].answer,'B');
