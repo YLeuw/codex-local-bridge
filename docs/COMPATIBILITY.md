@@ -134,6 +134,8 @@ Controls companion 1.5.4 adds a distinct native-review capability. It reads a co
 
 ## Queue delivery recovery
 
+After a restart, the service looks for previously accepted message IDs across queue pages. A match restores observation. The current head still needs its own delivery checks. If a page cannot be read or a continuation repeats, check the original queue before retrying. Recovery follows at most 100 continuations per list and never resubmits the prompt to search for it.
+
 Native admission checks required history support before persisting a message. If that endpoint is unimplemented or initialization is still busy after a bounded pre-admission wait, Bridge accepts the original input through the existing server queue. It never uses this fallback after an uncertain native admission. One failed delivery does not disable unrelated edit, reorder or delete controls.
 
 Fallback retains a captured service tier only when it matches the original owner's known thread settings. Standard `default` and an explicitly reported unset tier are equivalent; missing settings are not treated as proof. Context checks run before a delivery receipt is opened. Historical receipts containing the exact former local context-validation refusal may be reconciled under their original fingerprint and request identity after current preflight succeeds. The correction is appended to the encrypted journal and carried into later receipts; transport uncertainties remain blocked. Older builds cannot read the added `rejected` receipt disposition, so do not downgrade a reconciled installation.
