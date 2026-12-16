@@ -7,6 +7,58 @@ import { WebSocket } from 'ws';
 import { OwnerHub, RoutedRpc } from '../src/owner-hub.mjs';
 import { BridgeService } from '../src/service.mjs';
 
+test('a cached account cannot authorize dispatch while the fallback is disconnected at the same epoch',async t=>{
+  const {rpc,fallback}=await fixture(t);
+  let sends=0;
+  fallback.request=async()=>({requiresOpenaiAuth:true,account:{type:'chatgpt'},userId:'fixture',workspaceRouting:{chatgptAccountId:'fixture'}});
+  const deliver=await rpc.beginDelivery('target');
+  fallback.ready=false;
+  await assert.rejects(deliver(()=>sends++),error=>error.code==='owner_changed');
+  await assert.rejects(rpc.beginDelivery('target'),error=>error.code==='owner_changed');
+  assert.equal(sends,0);
+  fallback.ready=true;
+  fallback.epoch++;
+  await assert.rejects(deliver(()=>sends++),error=>error.code==='owner_changed');
+  const fresh=await rpc.beginDelivery('target');
+  await fresh(()=>sends++);
+  assert.equal(sends,1);
+});
+
+test('a closing editor cannot authorize delivery before its route is retired',async t=>{
+  const f=await fixture(t);
+  const editor=await f.connect('editor',['target']);
+  accountFixture(editor);
+  f.fallback.ready=false;
+  const deliver=await f.rpc.beginDelivery('target');
+  let sends=0;
+  await deliver(()=>sends++);
+  f.rpc.hub.routes.get('target').ws.close();
+  await assert.rejects(deliver(()=>sends++),error=>error.code==='owner_changed');
+  assert.equal(sends,1);
+});
+
+test('fallback reconnect requires a new account observation even without an account notification',async t=>{
+  const {rpc,fallback}=await fixture(t);
+  let probes=0;
+  fallback.request=async()=>({requiresOpenaiAuth:true,account:{type:'chatgpt'},userId:String(++probes),workspaceRouting:{chatgptAccountId:'fixture'}});
+  await rpc.beginDelivery('target');
+  fallback.ready=false;
+  fallback.emit('disconnected');
+  fallback.epoch++;
+  fallback.ready=true;
+  await rpc.beginDelivery('target');
+  assert.equal(probes,2);
+});
+
+test('a fallback still initializing cannot even start a delivery account probe',async t=>{
+  const {rpc,fallback}=await fixture(t);
+  fallback.ready=false;
+  let probes=0;
+  fallback.request=async()=>{probes++;return {requiresOpenaiAuth:false};};
+  await assert.rejects(rpc.beginDelivery('target'),error=>error.code==='owner_changed');
+  assert.equal(probes,0);
+});
+
 async function fixture(t) {
   const server = http.createServer(), hub = new OwnerHub(server, 'synthetic-only'), sockets = [];
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
