@@ -68,11 +68,12 @@ async function fixture(t) {
   t.after(() => { service.dispose(); rpc.dispose(); for (const ws of sockets) ws.terminate(); hub.close(); server.close(); });
   return {
     rpc, service, fallback,
-    async connect(ownerId, threads) {
+    async connect(ownerId, threads, reconnecting = false) {
       const ws = new WebSocket(`ws://127.0.0.1:${server.address().port}/api/owner`, { headers: { Authorization: 'Bearer synthetic-only' } });
       sockets.push(ws); await once(ws, 'open');
-      const changed = once(hub, 'routeChanged');
-      ws.send(JSON.stringify({ type: 'hello', ownerId, threads })); await changed;
+      const received = once(ws, 'pong');
+      ws.send(JSON.stringify({ type: 'hello', ownerId, threads, reconnecting }));
+      ws.ping(); await received;
       return ws;
     },
     async claim(ws, threadId) {
@@ -88,6 +89,102 @@ async function fixture(t) {
     }
   };
 }
+
+test('two restored editor inventories need a fresh attachment before either can dispatch', {timeout:5000}, async t=>{
+  const f=await fixture(t);
+  const first=await f.connect('first',['target'],true);
+  accountFixture(first);
+  const before=await f.rpc.beginDelivery('target');
+  const second=await f.connect('second',['target','other'],true);
+  accountFixture(second);
+  let sends=0;
+  await assert.rejects(before(()=>sends++),error=>error.code==='owner_changed');
+  await assert.rejects(f.rpc.beginDelivery('target'),error=>error.code==='owner_changed');
+  const other=await f.rpc.beginDelivery('other');
+  await other(()=>sends++);
+  await f.claim(first,'target');
+  await assert.rejects(before(()=>sends++),error=>error.code==='owner_changed');
+  const ready=await f.rpc.beginDelivery('target');
+  await ready(()=>sends++);
+  assert.equal(sends,2);
+});
+
+test('conflicting inventory permits passive reads but no resume or fallback write after a disconnect', {timeout:5000}, async t=>{
+  const f=await fixture(t);
+  const first=await f.connect('first',['target'],true);
+  const second=await f.connect('second',['target'],true);
+  const observed=once(first,'message');
+  const result=f.rpc.request('thread/read',{threadId:'target'});
+  const frame=JSON.parse((await observed)[0].toString());
+  assert.equal(frame.method,'thread/read');
+  first.send(JSON.stringify({type:'reply',id:frame.id,result:{thread:{id:'target'}}}));
+  assert.equal((await result).thread.id,'target');
+  for(const method of ['thread/resume','thread/queue/start','turn/steer','thread/goal/set']){
+    await assert.rejects(f.rpc.request(method,{threadId:'target'}),error=>error.code==='owner_changed');
+  }
+  await f.disconnect(first);
+  await assert.rejects(f.rpc.request('turn/start',{threadId:'target'}),error=>error.code==='owner_changed');
+  await f.disconnect(second);
+  assert.equal(f.rpc.hub.disputed.size,0);
+});
+
+test('a replacement socket reusing the same editor identity cannot inherit its dispatch guard', {timeout:5000}, async t=>{
+  const f=await fixture(t);
+  const first=await f.connect('reused',['target']);
+  accountFixture(first);
+  const old=await f.rpc.beginDelivery('target');
+  const next=await f.connect('reused',['target'],true);
+  accountFixture(next);
+  let sends=0;
+  await assert.rejects(old(()=>sends++),error=>error.code==='owner_changed');
+  const fresh=await f.rpc.beginDelivery('target');
+  await fresh(()=>sends++);
+  assert.equal(sends,1);
+});
+
+test('opening a disputed chat reads history without trying to resume either editor', {timeout:5000}, async t=>{
+  const f=await fixture(t);
+  const first=await f.connect('first',['target'],true);
+  await f.connect('second',['target','other'],true);
+  const calls=[];
+  first.on('message',raw=>{
+    const frame=JSON.parse(raw);
+    calls.push(frame.method);
+    const result=frame.method==='thread/read'?{thread:{id:'target',status:{type:'idle'}}}:
+      frame.method==='thread/goal/get'?{goal:null}:
+      frame.method==='thread/queue/list'?{data:[{id:'one',input:[{type:'text',text:'Waiting'}]}],nextCursor:null}:
+      {data:[],nextCursor:null};
+    first.send(JSON.stringify({type:'reply',id:frame.id,result}));
+  });
+  const detail=await f.service.read('target');
+  assert.equal(detail.thread.id,'target');
+  assert.equal(detail.controlled,false);
+  assert.equal(detail.queue.data[0].input[0].text,'Waiting');
+  assert.equal(detail.queue.data[0].controls,undefined);
+  await assert.rejects(f.service.changeQueued('target',{queuedId:'editor-one',action:'delete'}),error=>error.code==='owner_changed');
+  assert.ok(calls.includes('thread/items/list'));
+  assert.ok(!calls.includes('thread/resume'));
+});
+
+test('a reconnecting mirror restores its free chats without stealing an active editor route', { timeout: 5000 }, async t => {
+  const f = await fixture(t);
+  const old = await f.connect('old', ['target', 'free']);
+  const current = await f.connect('current', ['target']);
+  const lifetime = f.rpc.epochFor('target');
+  await f.disconnect(old);
+  const returning = await f.connect('old', ['target', 'free'], true);
+  assert.equal(f.rpc.epochFor('target'), lifetime);
+  for (const [threadId, expected] of [['target', current], ['free', returning]]) {
+    const observed = once(expected, 'message');
+    const result = f.rpc.request('fixture/read', { threadId }, 2500);
+    const frame = JSON.parse((await observed)[0].toString());
+    assert.equal(frame.params.threadId, threadId);
+    expected.send(JSON.stringify({ type: 'reply', id: frame.id, result: 'confirmed' }));
+    assert.equal(await result, 'confirmed');
+  }
+  await f.claim(returning, 'target');
+  assert.notEqual(f.rpc.epochFor('target'), lifetime);
+});
 
 test('A-B-A route replacement creates a new per-thread lifetime without changing unrelated routes', { timeout: 3000 }, async t => {
   const f = await fixture(t), a = await f.connect('synthetic-A', ['target', 'unrelated']);

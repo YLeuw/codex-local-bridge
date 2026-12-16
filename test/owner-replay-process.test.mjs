@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';import path from 'node:path';import http from 'node:http';
 import crypto from 'node:crypto';
+import { WebSocket } from 'ws';
 import {spawn} from 'node:child_process';import readline from 'node:readline';import {once,EventEmitter} from 'node:events';
 import {ROOT,RUNTIME} from '../src/config.mjs';import {OwnerHub,RoutedRpc} from '../src/owner-hub.mjs';import {BridgeService} from '../src/service.mjs';
 
@@ -14,6 +15,7 @@ readline.createInterface({input:process.stdin}).on('line',line=>{
   else if(m.method==='initialized'){write({method:'thread/started',params:{thread:{id:'fixture'}}});question(0);}
   else if(m.method==='account/read')write({id:m.id,result:{requiresOpenaiAuth:true,account:{type:'chatgpt'},userId:'fixture-user',workspaceRouting:{chatgptAccountId:'fixture-workspace'}}});
   else if(m.method==='fixture/pid')write({id:m.id,result:{pid:process.pid}});
+  else if(m.method==='thread/resume')write({id:m.id,result:{thread:{id:m.params.threadId}}});
   else if(m.method==='fixture/resolve'){write({method:'serverRequest/resolved',params:{threadId:'fixture',requestId:m.params.requestId}});write({id:m.id,result:{}});}
   else if(m.method==='fixture/ask'){question(m.params.requestId);write({id:m.id,result:{}});}
   else if(!m.method&&m.id!==undefined){write({method:'fixture/answered',params:{requestId:m.id,result:m.result}});write({method:'serverRequest/resolved',params:{threadId:'fixture',requestId:m.id}});}
@@ -51,10 +53,27 @@ test('real owner relay recovers pending questions across a dropped channel witho
   await request('initialize',{clientInfo:{name:'fixture',version:'1'}});
   const firstQuestion=once(rpc,'request');child.stdin.write(JSON.stringify({method:'initialized',params:{}})+'\n');await firstQuestion;
   const nativePid=(await request('fixture/pid')).pid;assert.equal(service.approvals.size,1);
-  offline=true;const lost=once(hub,'routeChanged');[...hub.owners.values()][0].ws.terminate();await lost;
+  const original=hub.routes.get('fixture');
+  const attached=once(hub,'routeChanged');
+  await request('thread/resume',{threadId:'other'});
+  await attached;
+  const second=new WebSocket('ws://127.0.0.1:'+server.address().port+'/api/owner',{headers:{Authorization:'Bearer '+backendToken}});
+  await once(second,'open');
+  const moved=once(hub,'routeChanged');
+  second.send(JSON.stringify({type:'hello',ownerId:'second',threads:['other']}));
+  await moved;
+  assert.equal(hub.routes.get('other').id,'second');
+  offline=true;const lost=once(hub,'routeChanged');original.ws.terminate();await lost;
   assert.equal(service.approvalViews('fixture')[0].status,'offline');
   await request('fixture/resolve',{requestId:0});await request('fixture/ask',{requestId:'0'});
   const recovered=once(hub,'requestsSnapshot');offline=false;await recovered;
+  assert.equal(hub.routes.get('other').id,'second','reconnection cannot claim stale history');
+  const reclaimed=once(hub,'routeChanged',{signal:AbortSignal.timeout(3000)});
+  await request('thread/resume',{threadId:'other'});
+  await reclaimed;
+  assert.equal(hub.routes.get('other').id,original.id,'a fresh native resume can reclaim the chat');
+  const gone=once(second,'close');
+  second.close();await gone;
   assert.equal((await request('fixture/pid')).pid,nativePid);
   assert.equal(service.approvals.size,1);const question=[...service.approvals.values()][0];assert.equal(JSON.parse(question.rpcId)[2],'0');
   // Replace the web hub and service while the exact same relay/native process

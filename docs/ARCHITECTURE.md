@@ -4,6 +4,10 @@ This map describes the maintained source Git checkout. Source and test links ref
 
 ## Ownership and transport
 
+The editor relay remembers chats across connection drops. On reconnect, its history restores unclaimed routes and leaves another connected editor's routes alone. A successful native start, fork or resume can claim a chat again. This ordering depends on both relay and server understanding the reconnect marker. An older relay needs a new editor session after updating. A route identifies the editor connection only and does not establish the signed-in account.
+
+If two returning editors both list a chat and neither has freshly attached, the server permits passive history and queue reads but refuses routed changes. Open the chat in its original editor to establish a fresh attachment. A new attachment invalidates earlier send attempts, even if the same editor reconnects. Once all conflicting connections are gone, ordinary fallback readiness and account checks apply.
+
 A normal VS Code session keeps its native Codex process. The companion selects the executable belonging to the installed official extension and starts a stdio relay for future native connections. The relay forwards native input/output and branches events and narrowly routed controls to Bridge. A separate local app-server backend supports explicit phone fallback and the isolated Bridge editor.
 
 ```mermaid
