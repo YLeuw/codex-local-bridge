@@ -234,7 +234,7 @@ export class Journal extends EventEmitter {
         });
         return result;
       } catch (e) {
-        const queueAction = /^queue:[a-zA-Z0-9_-]{1,120}$/.test(operation);
+        const queueAction = /^(?:queue|native-cleanup):[a-zA-Z0-9_-]{1,120}$/.test(operation);
         const rejected = queueAction && queueWasNotDispatched(e);
         await this.append({
           id,

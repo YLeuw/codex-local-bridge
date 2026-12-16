@@ -1076,7 +1076,7 @@ export class BridgeService extends EventEmitter {
     return this.withQueue(id, () => this.fallbackNativeLocked(id, row));
   }
 
-  async reconcileNativeFallback(id, row, result) {
+  async reconcileNativeFallback(id, row, result, ownerDigest) {
     if (
       !['queued', 'already_delivered'].includes(result?.status) ||
       !this.editorQueue ||
@@ -1097,13 +1097,36 @@ export class BridgeService extends EventEmitter {
       const scope = await this.editorQueue.scope(id);
       if (!scope || !scope.ids.includes(row.id) || !this.editorHosts.status(scope.file).writable)
         return;
+      if (this.rpc.beginDelivery && !ownerDigest)
+        throw new HttpError(
+          409,
+          'The original account is unknown. Check the failed copy in VS Code.',
+          'account_unavailable'
+        );
+      if (ownerDigest && !this.rpc.beginDelivery)
+        throw new HttpError(503, 'Cannot verify the original account.', 'account_unavailable');
+      const guard = ownerDigest
+        ? await this.rpc.beginDelivery(id, { expectedOwner: ownerDigest })
+        : (operation) => operation();
       const remove = () =>
-        this.editorHosts.request(scope.file, 'mutate', {
-          threadId: id,
-          expectedRevision: scope.revision,
-          kind: 'remove',
-          id: row.id
-        });
+        withQueueDispatch((dispatch) =>
+          guard(() => {
+            if (this.disposed || this.maintenance)
+              throw new HttpError(
+                409,
+                'Cleanup paused while the connection changed.',
+                'owner_changed'
+              );
+            return dispatch(() =>
+              this.editorHosts.request(scope.file, 'mutate', {
+                threadId: id,
+                expectedRevision: scope.revision,
+                kind: 'remove',
+                id: row.id
+              })
+            );
+          })
+        );
       if (this.journal) {
         const requestId =
           'native_cleanup_' +
@@ -1164,7 +1187,9 @@ export class BridgeService extends EventEmitter {
           )
         )
       )
-        return { threadId: id, status: 'already_delivered' };
+        return dispatch((ownerDigest) =>
+          recordQueueOwner({ threadId: id, status: 'already_delivered' }, ownerDigest)
+        );
       cursor = page.nextCursor;
       if (++pages > 100 && cursor)
         throw new HttpError(
