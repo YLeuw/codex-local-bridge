@@ -57,6 +57,7 @@ export class EditorHostHub extends EventEmitter {
     this.protectedUploads = protectedUploads;
     this.readUpload = readUpload;
     this.hosts = new Map();
+    this.activationGeneration = 0;
     this.nonces = new Map();
     this.sequence = 0;
     this.requestedServerQueues = new Set();
@@ -205,6 +206,7 @@ export class EditorHostHub extends EventEmitter {
               pending: new Map()
             };
             this.hosts.set(host.id, host);
+            this.activationGeneration++;
             clearTimeout(ready);
             await send({ type: 'helloAck', serverQueueEnabled: this.serverQueues === true });
             this.emit('changed', file);
@@ -322,8 +324,10 @@ export class EditorHostHub extends EventEmitter {
                 (value, index) =>
                   value !== [host.writable, ...Object.keys(versions).map((key) => host[key])][index]
               )
-            )
+            ) {
+              this.activationGeneration++;
               this.emit('changed', host.file);
+            }
             return;
           }
           if (frame.type !== 'reply' || !Number.isSafeInteger(frame.id))
@@ -390,7 +394,10 @@ export class EditorHostHub extends EventEmitter {
       clearTimeout(ready);
       clearTimeout(heartbeat);
       if (!host) return;
-      if (this.hosts.get(host.id) === host) this.hosts.delete(host.id);
+      if (this.hosts.get(host.id) === host) {
+        this.hosts.delete(host.id);
+        this.activationGeneration++;
+      }
       for (const pending of host.pending.values()) {
         clearTimeout(pending.timer);
         pending.reject(unavailable(pending.mutating));
@@ -576,19 +583,32 @@ export class EditorHostHub extends EventEmitter {
       );
     return owners.length ? { ...owners[0].result, file: owners[0].file } : { draft: null };
   }
+  // Both lookups establish uniqueness across profiles. An unchanged path or
+  // draft revision cannot prove that the set of possible owners stayed fixed.
+  requireCurrentEditors(generation) {
+    if (generation !== this.activationGeneration)
+      throw new HttpError(
+        409,
+        'Connected editors changed during lookup. Refresh before retrying.',
+        'native_queue_conflict'
+      );
+  }
   async draftCompareAndSet(threadId, body) {
     const request = { threadId, ...body };
     drafts.validateDraftRequest(request);
+    const generation = this.activationGeneration;
     const owner = await this.draftSnapshot(threadId);
+    this.requireCurrentEditors(generation);
     if (!owner.draft)
       throw new HttpError(503, 'No live native composer is available.', 'native_queue_unavailable');
-    if (owner.draft.revision !== request.expectedRevision)
+    if (!owner.draft.canWriteText || owner.draft.revision !== request.expectedRevision)
       return { applied: false, conflict: true };
     return this.request(owner.file, 'draftCompareAndSet', request);
   }
   async admitQueue(params) {
     admission.validateAdmission(params);
     if (this.closed) throw unavailable(false);
+    const generation = this.activationGeneration;
     const candidates = [...this.hosts.values()].filter(
       (host) =>
         host.nativeAdmissionVersion === 2 &&
@@ -642,6 +662,7 @@ export class EditorHostHub extends EventEmitter {
         'This chat has no attached native queue owner.',
         'native_queue_unavailable'
       );
+    this.requireCurrentEditors(generation);
     return this.request(owners[0].file, 'admit', params);
   }
   restoreServerQueues(entries) {
