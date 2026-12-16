@@ -158,6 +158,26 @@ test('maintenance leaves failed native work untouched until the maintenance barr
   await fallback.changed('thread');assert.equal(sends,0);assert.equal(entries.size,0);service.maintenance=false;await fallback.changed('thread');assert.equal(sends,1);
 });
 
+test('an unverifiable cleanup does not strand a later independent handoff', async()=>{
+  const rows=[{id:'one',text:'First'},{id:'two',text:'Second'}];
+  const errors=[],cleaned=[];
+  const service={
+    nativeFallbackIds:new Set(),
+    async fallbackNative(){return {status:'already_delivered'};},
+    async reconcileNativeFallback(id,row){
+      if(row.id==='one')throw Error('Cannot verify original account');
+      cleaned.push(row.id);
+    }
+  };
+  const fallback=new NativeQueueFallback({
+    editorQueue:{failed:async()=>rows},service:()=>service,onError:(_,error)=>errors.push(error),
+    journal:{entries:new Map(),run:async(_id,_operation,_body,action)=>action()}
+  });
+  await fallback.changed('thread');
+  assert.equal(errors.length,1);
+  assert.deepEqual(cleaned,['two']);
+});
+
 test('a completed fallback receipt re-arms the existing queue after restart without re-adding input',async()=>{
   const row={id:'native',text:'Original',pausedReason:'failed'},signature=crypto.createHash('sha256').update(JSON.stringify(row)).digest('hex');
   const requestId='native_fallback_'+crypto.createHash('sha256').update(JSON.stringify(['thread',row.id])).digest('hex');

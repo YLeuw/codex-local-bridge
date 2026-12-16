@@ -8,6 +8,8 @@ import { randomBytes } from 'node:crypto';
 import { BridgeService } from '../src/service.mjs';
 import { Journal } from '../src/journal.mjs';
 import { StorageCipher } from '../src/protected-storage.mjs';
+import { NativeQueueFallback } from '../src/native-queue-fallback.mjs';
+import { createHash } from 'node:crypto';
 import { DeliveryOwners } from '../src/delivery-owners.mjs';
 
 const settle = () => new Promise(setImmediate);
@@ -346,6 +348,100 @@ test('reviewing a queued photo cannot steer a replacement image or delete the or
     ['turn/steer', 'thread/queue/delete']
   );
   assert.equal(mutations[0][1].input[1].url, 'https://example.test/two');
+});
+
+for (const state of ['changed', 'missing', 'changed-before-remove']) {
+  test('native cleanup preserves the failed copy when account proof is ' + state, async (t) => {
+    const f = fixture(t);
+    const { service, journal } = f.open();
+    const row = { id: 'native', text: 'Keep me', pausedReason: 'failed' };
+    const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    const id = 'native_fallback_' + hash([thread, row.id]);
+    const payload = { signature: hash(row) };
+    const input = { text: 'Keep me', mode: 'queue', requestId: id };
+    await journal.run(id, 'native-fallback:' + thread, payload, () =>
+      state === 'missing'
+        ? { threadId: thread, status: 'queued', queuedId: 'row' }
+        : service.send(thread, input)
+    );
+    const next = f.open();
+    const removed = [],
+      errors = [];
+    next.service.editorQueue = {
+      failed: async () => [row],
+      scope: async () => ({ ids: [row.id], file: 'fixture', revision: 'one' }),
+      load: async () => {}
+    };
+    next.service.editorHosts = {
+      status: () => ({ writable: true }),
+      request: async (_file, _method, params) => {
+        removed.push(params.id);
+        return { ok: true };
+      }
+    };
+    next.service.advanceQueue = () => {};
+    const fallback = new NativeQueueFallback({
+      service: () => next.service,
+      editorQueue: next.service.editorQueue,
+      journal: next.journal,
+      onError: (_, error) => errors.push(error)
+    });
+    if (state === 'changed') f.change('other');
+    if (state === 'changed-before-remove') {
+      const append = next.journal.append.bind(next.journal);
+      next.journal.append = async (entry) => {
+        await append(entry);
+        if (entry.operation.startsWith('native-cleanup:') && entry.state === 'pending') {
+          f.change('other');
+          next.service.rpc.invalidate();
+        }
+      };
+    }
+    await fallback.changed(thread);
+    assert.deepEqual(removed, []);
+    assert.equal(errors.length, 1);
+    assert.equal(next.journal.entries.get(id).state, 'complete');
+    assert.deepEqual(f.starts, []);
+    if (state === 'changed-before-remove') {
+      const cleanupId = 'native_cleanup_' + hash([thread, row.id, 'one']);
+      const reopen = () => new Journal(f.file, { cipher: next.journal.cipher, autoCompact: false });
+      assert.equal(reopen().entries.get(cleanupId).state, 'rejected');
+      await next.journal.compact();
+      assert.equal(reopen().entries.get(cleanupId).state, 'rejected');
+      assert.equal(reopen().entries.get(id).state, 'complete');
+    }
+    if (state !== 'missing') {
+      next.journal.append = Object.getPrototypeOf(next.journal).append.bind(next.journal);
+      f.change('first');
+      await fallback.changed(thread);
+      assert.deepEqual(removed, [row.id]);
+    }
+  });
+}
+
+test('a lost removal acknowledgement cannot trigger a second native removal', async (t) => {
+  const f = fixture(t);
+  const { service, journal } = await submit(f);
+  const row = { id: 'native', text: 'Original', pausedReason: 'failed' };
+  const receipt = journal.entries.get(requestId);
+  let calls = 0;
+  service.editorQueue = {
+    failed: async () => [row],
+    scope: async () => ({ ids: ['native'], revision: 'one', file: 'fixture' })
+  };
+  service.editorHosts = {
+    status: () => ({ writable: true }),
+    request: async () => {
+      calls++;
+      throw Error('Lost acknowledgement');
+    }
+  };
+  const cleanup = () =>
+    service.reconcileNativeFallback(thread, row, receipt.result, receipt.ownerDigest);
+  await assert.rejects(cleanup(), { code: 'delivery_unknown' });
+  await assert.rejects(cleanup(), { code: 'delivery_unknown' });
+  assert.equal(calls, 1);
+  assert.equal(journal.entries.get(requestId).state, 'complete');
 });
 
 test('a definite refusal before dispatch leaves the queued message eligible under its original owner', async (t) => {
