@@ -10,6 +10,8 @@ import {PendingNativeRequests} from './pending-native-requests.mjs';
 import {writeProtectedFile} from './protected-storage.mjs';
 
 const scoped=(owner,id)=>JSON.stringify(['owner',owner,id]);
+// Keep at most one full editor inventory of disconnected route identities.
+const MAX_RETIRED_ROUTES = 5000;
 
 // The editor keeps its own matching Codex executable and initialization. This
 // connection branches JSON-RPC at the stdio boundary, never the webview DOM.
@@ -65,8 +67,21 @@ export class OwnerHub extends EventEmitter {
     ws.on('close',()=>{
       clearTimeout(ready);clearInterval(heartbeat);if(!owner)return;
       if(this.owners.get(owner.id)===owner)this.owners.delete(owner.id);
-      // Retain the last route revision so returning to fallback cannot revive old reads.
-      for(const id of owner.threads)if(this.routes.get(id)===owner){this.routes.delete(id);this.emit('routeChanged',id);}
+      const released = [];
+      for (const id of owner.threads) {
+        if (this.routes.get(id) !== owner) continue;
+        this.routes.delete(id);
+        released.push(id);
+      }
+      if (this.routeEpochs.size - this.routes.size > MAX_RETIRED_ROUTES) {
+        // Forgetting a handoff alone revives pre-handoff fallback reads. Rotate
+        // the shared fallback identity before observers can see a missing key.
+        this.fallbackGeneration = crypto.randomUUID();
+        for (const id of this.routeEpochs.keys()) {
+          if (!this.routes.has(id)) this.routeEpochs.delete(id);
+        }
+      }
+      for (const id of released) this.emit('routeChanged', id);
       this.saveStatus();
       for(const p of owner.pending.values()){clearTimeout(p.timer);p.reject(Error('The editor connection closed. Check delivery before retrying.'));}
       owner.pending.clear();
@@ -187,7 +202,8 @@ export class RoutedRpc extends EventEmitter {
     const owner=this.hub.routes.get(id),routeEpoch=this.hub.routeEpochs?.get(id);
     if(owner)return routeEpoch ?? owner.epoch ?? this.epoch;
     // Both route handoffs and fallback reconnects invalidate earlier observations.
-    return routeEpoch===undefined?this.epoch:JSON.stringify(['fallback',routeEpoch,this.epoch]);
+    const generation = routeEpoch ?? this.hub.fallbackGeneration;
+    return generation === undefined ? this.epoch : JSON.stringify(['fallback', generation, this.epoch]);
   }
   request(method,params={},timeout){const owner=this.hub.routes.get(params.threadId);return owner?this.hub.request(owner,method,params,timeout):this.fallback.request(method,params,timeout);}
   respond(id,result){return unscoped(id)?this.hub.respond(id,result):this.fallback.respond(originalFallback(id),result);}

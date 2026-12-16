@@ -37,6 +37,34 @@ async function fixture(t) {
   };
 }
 
+test('retired route history stays bounded without restoring stale fallback authority', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  await f.connect('persistent', ['live']);
+  const live = f.rpc.epochFor('live');
+  const original = f.rpc.epochFor('target');
+  let release;
+  f.fallback.request = () => new Promise(resolve => { release = resolve; });
+  const stale = f.service.attach('target').then(() => undefined, error => error);
+  const epochs = new Set([original]);
+  for (let round = 0; round < 3; round++) {
+    const owner = await f.connect('temporary', ['target']);
+    await f.disconnect(owner);
+    epochs.add(f.rpc.epochFor('target'));
+    const ids = Array.from({ length: 5000 }, (_, i) => 'past_' + round + '_' + i);
+    const bulk = await f.connect('bulk', ids);
+    await f.disconnect(bulk);
+    assert.equal(f.rpc.hub.routes.size, 1);
+    assert.ok(f.rpc.hub.routeEpochs.size <= 5001, 'at most 5000 retired markers plus the live route');
+    assert.equal(f.rpc.epochFor('live'), live);
+    const fallback = f.rpc.epochFor('target');
+    assert.ok(!epochs.has(fallback), 'retiring history cannot reuse a previous fallback generation');
+    epochs.add(fallback);
+  }
+  release({ model: 'stale' });
+  assert.ok(await stale instanceof Error);
+  assert.notEqual(f.service.settings.get('target')?.model, 'stale');
+});
+
 test('A-B-A route replacement creates a new per-thread lifetime without changing unrelated routes', { timeout: 3000 }, async t => {
   const f = await fixture(t), a = await f.connect('synthetic-A', ['target', 'unrelated']);
   const first = f.rpc.epochFor('target'), unrelated = f.rpc.epochFor('unrelated');
