@@ -186,6 +186,10 @@ test(
     assert.equal(isProtectedJournal(durableBytes), true);
     journal = reopen();
     assert.equal(journal.entries.get(originalBody.requestId).state, 'complete');
+    // The reply can pass waiting events. Model a stalled writer at its
+    // threshold before releasing the already active event, so that even a
+    // prioritized ACK must encounter pressure at the final write check.
+    bufferedBytes = 4 * MiB;
     release();
     const [code] = await browserSockets[0].closed;
     await unknown;
